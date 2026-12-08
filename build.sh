@@ -11,11 +11,16 @@ VERSION=$(awk '/^Version:/{print $2}' "$ROOT/debian/control")
 ARCH=$(awk '/^Architecture:/{print $2}' "$ROOT/debian/control")
 
 rm -rf "$OUT"
-mkdir -p "$OUT/sign" "$OUT/pkg/DEBIAN" "$OUT/pkg/usr/libexec/sanad" "$OUT/pkg/basebin/LaunchDaemons"
+mkdir -p "$OUT/sign" "$OUT/obj" "$OUT/pkg/DEBIAN" "$OUT/pkg/usr/libexec/sanad" "$OUT/pkg/basebin/LaunchDaemons"
+
+# the logger is plain C and is also built and tested on the host, so it gets
+# its own compile step rather than riding along in the ObjC one
+$CC -target arm64-apple-ios16.3 -isysroot "$SDK" -O2 -Wall -c \
+  -o "$OUT/obj/sanadlog.o" "$ROOT/daemon/sanadlog.c"
 
 $CC -target arm64-apple-ios16.3 -isysroot "$SDK" -fobjc-arc -O2 -Wall -fuse-ld=lld \
   -sectcreate __TEXT __info_plist "$ROOT/daemon/Info.plist" \
-  -o "$OUT/sanadd" "$ROOT/daemon/sanad.m" \
+  -o "$OUT/sanadd" "$ROOT/daemon/sanad.m" "$OUT/obj/sanadlog.o" \
   -framework Foundation -framework UserNotifications -framework CoreFoundation
 
 cp "$OUT/sanadd" "$OUT/sign/sanadd"

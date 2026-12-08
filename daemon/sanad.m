@@ -2,6 +2,12 @@
 // Comes up at boot from launchd, stays up, reports the frontmost app, and
 // posts one local notification.
 //
+// Logging: every interesting thing goes through sanadlog.c as a JSONL record
+// with a session id, the module and function, the payloads, the duration and a
+// stack trace on failure. A bundle can be exported with one file and, once the
+// handover is confirmed, the log is cleared down to a short rolling tail.
+// See docs/debug-console-spec.md for the contract the tweak's panel reads.
+//
 // Frontmost technique: BackBoard's application states, the route that answers
 // on RootHide (SpringBoard's SBSCopyFrontmostApplicationDisplayIdentifier
 // returns NULL to a root daemon). Same approach as regulad/frontmost.
@@ -13,38 +19,66 @@
 #import <signal.h>
 #import <sys/sysctl.h>
 #import <sys/time.h>
+#import <sys/utsname.h>
 #import <unistd.h>
 
+#include "sanadlog.h"
+
 #define SANAD_DIR "/var/mobile/sanad"
-#define LOG_PATH SANAD_DIR "/sanad.log"
 #define STATE_PATH SANAD_DIR "/state.json"
 #define BOOT_PATH SANAD_DIR "/boot.json"
-#define LOG_MAX (256 * 1024)
+#define EXPORT_TRIGGER SANAD_DIR "/export-request"
+#define HANDOVER_TRIGGER SANAD_DIR "/handover-ok"
+#define MEDIA_DIR "/var/mobile/Media/sanad"
 
 typedef id (*id_call)(id, SEL);
 typedef id (*id_call_obj)(id, SEL, id);
 typedef NSUInteger (*u_call_obj)(id, SEL, id);
 
 static volatile int gRun = 1;
-static void on_term(int s) { (void)s; gRun = 0; }
+static volatile int gExport = 0;
+static volatile int gHandover = 0;
 
-static void logf_(NSString *fmt, ...) {
-    va_list ap; va_start(ap, fmt);
-    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
-    va_end(ap);
-    NSDateFormatter *df = [NSDateFormatter new];
-    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
-    NSString *line = [NSString stringWithFormat:@"%@ sanadd[%d] %@\n", [df stringFromDate:[NSDate date]], getpid(), msg];
-    fprintf(stderr, "%s", line.UTF8String);
-    FILE *f = fopen(LOG_PATH, "a");
-    if (f) { fputs(line.UTF8String, f); fclose(f); }
+static void on_term(int s) { (void)s; gRun = 0; }
+static void on_usr1(int s) { (void)s; gExport = 1; }
+static void on_usr2(int s) { (void)s; gHandover = 1; }
+
+#define SLOG(lvl, op, ...)                                                       \
+    sanad_log_write((lvl), "sanadd", __func__, (op), NULL, NULL, 0.0, "%s",      \
+                    [[NSString stringWithFormat:__VA_ARGS__] UTF8String])
+
+static double now_ms(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (double)tv.tv_sec * 1000.0 + (double)tv.tv_usec / 1000.0;
 }
 
-static void rotate_log(void) {
-    NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:@LOG_PATH error:nil];
-    if (a && [a fileSize] > LOG_MAX) {
-        [[NSFileManager defaultManager] removeItemAtPath:@LOG_PATH error:nil];
+/* Serialises a dictionary for a log payload. The result is kept alive in a
+ * small ring so the pointer stays valid while the record is written; several
+ * payloads are live in one call. */
+static NSString *gJsonRing[8];
+static int gJsonRingIdx = 0;
+
+static const char *json_of(id obj) {
+    if (!obj) return NULL;
+    NSData *d = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+    if (!d) return NULL;
+    NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    if (!s) return NULL;
+    @synchronized ([NSNull null]) {
+        gJsonRing[gJsonRingIdx++ % 8] = s;
     }
+    return s.UTF8String;
+}
+
+static NSString *device_string(void) {
+    struct utsname u;
+    char os[64] = "unknown";
+    size_t len = sizeof os;
+    sysctlbyname("kern.osversion", os, &len, NULL, 0);
+    if (uname(&u) == 0)
+        return [NSString stringWithFormat:@"%s %s %s", u.machine, u.release, os];
+    return @"unknown";
 }
 
 static void write_json(NSString *path, NSDictionary *obj) {
@@ -123,35 +157,67 @@ static NSDictionary *frontmost_now(void) {
     return out;
 }
 
+/* One poll, instrumented: duration in, payload out, and a failure record that
+ * carries the state that made it fail. */
+static NSDictionary *poll_frontmost(void) {
+    double t0 = now_ms();
+    NSDictionary *apps = installed_apps();
+    NSDictionary *in = @{ @"installed": @(apps.count) };
+    if (!apps.count) {
+        sanad_error e = { "frontmost", 0, "LSApplicationWorkspace returned no applications" };
+        sanad_log_failure("frontmost", "poll_frontmost", "frontmost.poll", json_of(in), NULL,
+                          now_ms() - t0, &e, json_of(@{ @"route": @"none", @"installed": @0 }),
+                          "no installed applications, cannot name the frontmost app");
+        return @{ @"route": @"none", @"installed": @0 };
+    }
+    NSDictionary *out = frontmost_now();
+    sanad_log_write(SANAD_LEVEL_DEBUG, "frontmost", "poll_frontmost", "frontmost.poll",
+                    json_of(in), json_of(out), now_ms() - t0, "%s",
+                    [[NSString stringWithFormat:@"poll route=%@ bundle=%@",
+                      out[@"route"] ?: @"-", out[@"bundleId"] ?: @"-"] UTF8String]);
+    return out;
+}
+
 // ---- notification ----------------------------------------------------------
 
 static NSString *gNotifyRoute = @"none";
 
 static void post_un_notification(NSString *title, NSString *body) {
     Class c = NSClassFromString(@"UNUserNotificationCenter");
-    if (!c) return;
+    if (!c) {
+        SLOG(SANAD_LEVEL_WARNING, "notify.un", @"UNUserNotificationCenter class missing");
+        return;
+    }
     id center = ((id_call)objc_msgSend)(c, @selector(currentNotificationCenter));
-    if (!center) return;
+    if (!center) {
+        SLOG(SANAD_LEVEL_WARNING, "notify.un", @"currentNotificationCenter returned nil");
+        return;
+    }
 
     __block BOOL done = NO;
+    __block long status = -1;
     [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *s) {
-        logf_(@"notification settings status=%ld", (long)s.authorizationStatus);
-        if (s.authorizationStatus == UNAuthorizationStatusAuthorized ||
-            s.authorizationStatus == UNAuthorizationStatusProvisional) {
-            done = YES;
-        }
+        status = (long)s.authorizationStatus;
+        done = (s.authorizationStatus == UNAuthorizationStatusAuthorized ||
+                s.authorizationStatus == UNAuthorizationStatusProvisional);
     }];
-    for (int i = 0; i < 30 && !done; i++) usleep(100000);
+    for (int i = 0; i < 30 && status < 0; i++) usleep(100000);
+    SLOG(SANAD_LEVEL_INFO, "notify.settings", @"notification authorization status=%ld", status);
 
     if (!done) {
-        __block BOOL asked = NO; __block BOOL granted = NO;
+        __block BOOL asked = NO; __block BOOL granted = NO; __block NSString *errDesc = nil;
         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                              completionHandler:^(BOOL g, NSError *e) {
-            granted = g; asked = YES;
-            logf_(@"requestAuthorization granted=%d error=%@", g, e.localizedDescription ?: @"none");
+            granted = g; asked = YES; errDesc = e.localizedDescription;
         }];
         for (int i = 0; i < 60 && !asked; i++) usleep(100000);
-        if (!granted) { logf_(@"UN route unavailable (not authorized)"); return; }
+        if (!granted) {
+            sanad_error e = { "notify", (int64_t)status, errDesc.UTF8String ?: "authorization not granted" };
+            sanad_log_failure("notify", "post_un_notification", "notify.post", NULL, NULL, 0.0, &e,
+                              json_of(@{ @"route": @"un", @"status": @(status) }),
+                              "UN route unavailable, falling back to CFUserNotification");
+            return;
+        }
     }
 
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
@@ -164,8 +230,14 @@ static void post_un_notification(NSString *title, NSString *body) {
     __block BOOL added = NO; __block NSError *addErr = nil;
     [center addNotificationRequest:req withCompletionHandler:^(NSError *e) { addErr = e; added = YES; }];
     for (int i = 0; i < 50 && !added; i++) usleep(100000);
-    if (added && !addErr) { gNotifyRoute = @"un"; logf_(@"notification posted via UNUserNotificationCenter"); }
-    else logf_(@"UN add failed: %@", addErr.localizedDescription ?: @"timeout");
+    if (added && !addErr) {
+        gNotifyRoute = @"un";
+        SLOG(SANAD_LEVEL_INFO, "notify.post", @"notification posted via UNUserNotificationCenter");
+    } else {
+        sanad_error e = { "notify", 0, addErr.localizedDescription.UTF8String ?: "timeout adding request" };
+        sanad_log_failure("notify", "post_un_notification", "notify.post", NULL, NULL, 0.0, &e,
+                          json_of(@{ @"route": @"un" }), "UN add failed");
+    }
 }
 
 static void post_cf_notification(NSString *title, NSString *body) {
@@ -177,23 +249,89 @@ static void post_cf_notification(NSString *title, NSString *body) {
     CFStringRef *hdr = (CFStringRef *)dlsym(RTLD_DEFAULT, "kCFUserNotificationAlertHeaderKey");
     CFStringRef *msg = (CFStringRef *)dlsym(RTLD_DEFAULT, "kCFUserNotificationAlertMessageKey");
     CFStringRef *btn = (CFStringRef *)dlsym(RTLD_DEFAULT, "kCFUserNotificationDefaultButtonTitleKey");
-    if (!create || !hdr || !msg) { logf_(@"CFUserNotification symbols missing"); return; }
+    if (!create || !hdr || !msg) {
+        sanad_error e = { "notify", 0, "CFUserNotification symbols missing" };
+        sanad_log_failure("notify", "post_cf_notification", "notify.post", NULL, NULL, 0.0, &e,
+                          json_of(@{ @"create": @(create != NULL), @"header": @(hdr != NULL),
+                                     @"message": @(msg != NULL) }),
+                          "CFUserNotification unavailable, no notification route left");
+        return;
+    }
     SInt32 err = 0;
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     d[(__bridge NSString *)*hdr] = title;
     d[(__bridge NSString *)*msg] = body;
     if (btn) d[(__bridge NSString *)*btn] = @"تمام";
     CFUserNotificationRef n = create(kCFAllocatorDefault, 0, 3, &err, (__bridge CFDictionaryRef)d);
-    if (n) { gNotifyRoute = @"cf"; logf_(@"notification posted via CFUserNotification"); CFRelease(n); }
-    else logf_(@"CFUserNotificationCreate failed err=%d", (int)err);
+    if (n) {
+        gNotifyRoute = @"cf";
+        SLOG(SANAD_LEVEL_INFO, "notify.post", @"notification posted via CFUserNotification");
+        CFRelease(n);
+    } else {
+        sanad_error e = { "notify", (int64_t)err, "CFUserNotificationCreate returned NULL" };
+        sanad_log_failure("notify", "post_cf_notification", "notify.post", NULL, NULL, 0.0, &e,
+                          json_of(@{ @"route": @"cf" }), "no notification route worked");
+    }
 }
 
 static void notify(NSString *title, NSString *body) {
+    double t0 = now_ms();
     post_un_notification(title, body);
     if (![gNotifyRoute isEqualToString:@"un"]) post_cf_notification(title, body);
+    SLOG(SANAD_LEVEL_INFO, "notify.done", @"notified route=%@ dur=%.0fms", gNotifyRoute,
+         now_ms() - t0);
     write_json(@SANAD_DIR "/last-notification.json",
                @{ @"title": title, @"body": body, @"route": gNotifyRoute,
                   @"ts": @([[NSDate date] timeIntervalSince1970]) });
+}
+
+// ---- log export and handover ----------------------------------------------
+
+/* Copies the bundle somewhere a file manager can reach it without a terminal.
+ * Best effort: the exports directory is the real home, this is the shortcut. */
+static void mirror_bundle(NSString *bundle) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:@MEDIA_DIR withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *dest = [@MEDIA_DIR stringByAppendingPathComponent:bundle.lastPathComponent];
+    NSError *err = nil;
+    if ([fm copyItemAtPath:bundle toPath:dest error:&err])
+        SLOG(SANAD_LEVEL_INFO, "log.mirror", @"bundle mirrored to %@", dest);
+    else
+        SLOG(SANAD_LEVEL_WARNING, "log.mirror", @"mirror to %@ failed: %@", dest,
+             err.localizedDescription ?: @"unknown");
+}
+
+static void do_export(void) {
+    char path[1024], sha[96];
+    int rc = sanad_log_export_bundle(NULL, 0, path, sizeof path, sha, sizeof sha);
+    if (rc != 0) {
+        SLOG(SANAD_LEVEL_ERROR, "log.export", @"bundle export failed");
+        return;
+    }
+    NSString *bundle = @(path);
+    SLOG(SANAD_LEVEL_INFO, "log.export", @"bundle ready: %@", bundle);
+    mirror_bundle(bundle);
+}
+
+static void do_handover(void) {
+    int rc = sanad_log_confirm_handover(SANAD_TAIL_KEEP);
+    if (rc == 0) SLOG(SANAD_LEVEL_INFO, "log.handover", @"handover confirmed, log cleared");
+    else SLOG(SANAD_LEVEL_WARNING, "log.handover", @"handover refused, log kept");
+}
+
+/* Two files anyone can drop with a file manager: ask for a bundle, and confirm
+ * the bundle reached its destination. SIGUSR1 and SIGUSR2 do the same thing. */
+static void service_triggers(void) {
+    if (gExport || access(EXPORT_TRIGGER, F_OK) == 0) {
+        gExport = 0;
+        unlink(EXPORT_TRIGGER);
+        do_export();
+    }
+    if (gHandover || access(HANDOVER_TRIGGER, F_OK) == 0) {
+        gHandover = 0;
+        unlink(HANDOVER_TRIGGER);
+        do_handover();
+    }
 }
 
 // ---- main ------------------------------------------------------------------
@@ -202,20 +340,41 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         [[NSFileManager defaultManager] createDirectoryAtPath:@SANAD_DIR
                                  withIntermediateDirectories:YES attributes:nil error:nil];
-        rotate_log();
+
+        NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"embedded-none";
+        NSString *device = device_string();
+        sanad_log_config cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.dir = SANAD_DIR;
+        cfg.module = "sanadd";
+        cfg.version = ver.UTF8String;
+        cfg.device = device.UTF8String;
+        cfg.min_level = SANAD_LEVEL_INFO;
+        cfg.max_bytes = 512 * 1024;
+        cfg.keep = 3;
+        cfg.console = 1;
+        sanad_log_init(&cfg);
+        sanad_log_reload_level();
+
         signal(SIGTERM, on_term);
         signal(SIGINT, on_term);
         signal(SIGHUP, on_term);
+        signal(SIGUSR1, on_usr1);
+        signal(SIGUSR2, on_usr2);
 
         load_private_frameworks();
-        NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"embedded-none";
-        logf_(@"start uid=%d euid=%d version=%@ boot=%.0f", getuid(), geteuid(), ver, boot_time());
+        SLOG(SANAD_LEVEL_INFO, "boot.start",
+             @"start uid=%d euid=%d version=%@ device=%@ boot=%.0f session=%@",
+             getuid(), geteuid(), ver, device, boot_time(),
+             [NSString stringWithUTF8String:sanad_log_session()]);
         write_json(@BOOT_PATH, @{ @"ts": @([[NSDate date] timeIntervalSince1970]),
                                  @"pid": @(getpid()), @"uid": @(geteuid()),
-                                 @"boot": @(boot_time()), @"version": ver });
+                                 @"boot": @(boot_time()), @"version": ver,
+                                 @"device": device,
+                                 @"session": [NSString stringWithUTF8String:sanad_log_session()] });
 
         // first look at the frontmost app, so the boot notification can name it
-        NSDictionary *first = frontmost_now();
+        NSDictionary *first = poll_frontmost();
         NSString *body = first[@"name"]
             ? [NSString stringWithFormat:@"أنا شغال. قدامك دلوقتي: %@", first[@"name"]]
             : @"أنا شغال ومستني أمرك.";
@@ -226,10 +385,12 @@ int main(int argc, char **argv) {
 
         while (gRun) {
             @autoreleasepool {
-                NSDictionary *now = frontmost_now();
+                service_triggers();
+                sanad_log_reload_level();
+                NSDictionary *now = poll_frontmost();
                 if (![now[@"bundleId"] isEqual:last[@"bundleId"]]) {
-                    logf_(@"frontmost %@ -> %@ (route=%@)", last[@"bundleId"] ?: @"-",
-                          now[@"bundleId"] ?: @"-", now[@"route"]);
+                    SLOG(SANAD_LEVEL_INFO, "frontmost.change", @"frontmost %@ -> %@ (route=%@)",
+                         last[@"bundleId"] ?: @"-", now[@"bundleId"] ?: @"-", now[@"route"]);
                     last = [now mutableCopy];
                     last[@"ts"] = @([[NSDate date] timeIntervalSince1970]);
                     write_json(@STATE_PATH, last);
@@ -237,7 +398,8 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < 20 && gRun; i++) usleep(100000);
             }
         }
-        logf_(@"exiting on signal");
+        SLOG(SANAD_LEVEL_INFO, "boot.exit", @"exiting on signal");
+        sanad_log_shutdown();
         return 0;
     }
 }

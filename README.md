@@ -6,10 +6,12 @@ This repository holds سند's own packages. The first one is the daemon proof.
 
 ## What is here
 
-- `daemon/` the launch daemon source: `sanad.m`, its embedded `Info.plist`, and the entitlements it is signed with.
+- `daemon/` the launch daemon source: `sanad.m`, `sanadlog.c`/`.h` (the logger), the embedded `Info.plist`, and the entitlements it is signed with.
 - `launchd/` the LaunchDaemon plist. It goes to `$JBROOT/basebin/LaunchDaemons`, which is the only directory RootHide's launchd hook injects from. A plist anywhere else is in no scan path and `launchctl bootstrap system` fails with 125.
 - `debian/` control, postinst and postrm.
-- `tools/diag` one command that says why the daemon is or is not up.
+- `tools/diag` one command that says why the daemon is or is not up, and moves a log bundle.
+- `tests/` host tests for the logger: rotation, redaction, bundle, handover, cleanup.
+- `docs/debug-console-spec.md` the log contract and the panel spec the tweak will read.
 - `docs/steps-1-2-spec.md` the phrase table and banner spec for the next slice.
 - `build.sh` the cross build: clang on Linux, iPhoneOS SDK, ld64.lld, ldid for the ad-hoc signature.
 
@@ -19,12 +21,35 @@ Comes up at boot from launchd and stays up. Reports the frontmost app from BackB
 
 It opens nothing, sends nothing, and touches no network.
 
+## Logging
+
+Every event is one JSON object per line in `/var/mobile/sanad/sanad.jsonl`: level
+(DEBUG, INFO, WARNING, ERROR), timestamp with milliseconds, session id, module,
+function, operation, input and output payloads, duration, and on failure the
+error, a stack trace and the state that was live at the time. Secrets are
+redacted before anything is written.
+
+The lifecycle is save, send, delete. `diag export` writes one bundle
+(`exports/latest-bundle.txt`) and records a pending handover with its sha256.
+`diag handover` confirms it, and only then is the log cleared, down to its last
+50 records. If the handover never confirms, nothing is deleted. The same two
+steps work with no terminal: create `export-request` or `handover-ok` in
+`/var/mobile/sanad` from a file manager.
+
+Set the level with one word in `/var/mobile/sanad/log-level`. The contract and
+the panel spec are in `docs/debug-console-spec.md`.
+
 ## Build
 
     ./build.sh
+
+The logger is plain C and has host tests that need no SDK:
+
+    sh tests/run_tests.sh
 
 Needs clang with the iPhoneOS SDK, `ld64.lld`, and `ldid`. Paths are at the top of the script.
 
 ## Install
 
-Install the deb, then `/var/mobile/sanad/diag` prints the job, the boot marker, the state and the log.
+Install the deb, then `/var/mobile/sanad/diag` prints the job, the boot marker,
+the session, the state and the log tail.

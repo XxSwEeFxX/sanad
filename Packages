@@ -1,13 +1,13 @@
 Package: com.abdullah.sanad
-Version: 0.1.0
+Version: 0.2.0
 Architecture: iphoneos-arm64e
 Maintainer: Abdullah
 Depends: firmware (>= 15.0)
-Filename: pool/com.abdullah.sanad/com.abdullah.sanad_0.1.0_iphoneos-arm64e.deb
-Size: 11348
-MD5sum: e3fca1e14e68e4b8dd146379bd63de44
-SHA1: 78676be36a13340a97e55b38dc3a7434e3ea512d
-SHA256: 3834e5eea5d03ac058a06ccc4daf324457701f313e0c7f0160d15bbfb3fd79f9
+Filename: pool/com.abdullah.sanad/com.abdullah.sanad_0.2.0_iphoneos-arm64e.deb
+Size: 28660
+MD5sum: 90c3f29800f708bf90d4f3b534ef7faf
+SHA1: a1fd6a719f88a1d1317412999de9a9905fdc1c4f
+SHA256: 97853814cf1a41a2d022e1f49fea6f40f81eb5b893ee28fb2395de4b1b5081d2
 Section: Tweaks
 Description: سند's first proof: a launch daemon that comes up at boot, reports the frontmost app, and posts one local notification.
 Author: Abdullah

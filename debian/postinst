@@ -1,7 +1,7 @@
 #!/bin/sh
 # sanad postinst. Never fails the install; everything is logged.
 set +e
-VERSION=0.1.0
+VERSION=0.2.0
 DIR=/var/mobile/sanad
 mkdir -p "$DIR" 2>/dev/null
 if ( : >>"$DIR/install.log" ) 2>/dev/null; then exec >>"$DIR/install.log" 2>&1; fi
@@ -32,6 +32,30 @@ cp -f "$PLIST" "$DIR/com.abdullah.sanad.daemon.plist" 2>&1
 cp -f "$DIAG" "$DIR/diag" 2>&1 && chmod 755 "$DIR/diag"
 chmod 644 "$PLIST" 2>&1
 chown 0:0 "$PLIST" 2>&1
+
+# the two files that move a log bundle without a terminal
+mkdir -p "$DIR/exports" "$DIR/logs" 2>/dev/null
+chmod 755 "$DIR" "$DIR/exports" 2>/dev/null
+cat >"$DIR/README.txt" 2>/dev/null <<'README'
+سند -- sanad daemon files
+
+diag                 why it is or is not up (read-only)
+diag export          asks for one log bundle, writes exports/latest-bundle.txt
+diag handover        confirms the bundle was sent, then the log is cleared
+                     down to its last 50 records
+
+A file manager can do the same two things without any terminal:
+  create the file  export-request   -> the daemon writes a bundle
+  create the file  handover-ok      -> the daemon clears the log
+
+session.json   which run of the daemon this log belongs to
+handover.json  the bundle, its sha256, and whether it was handed over
+sanad.jsonl    the log, one JSON object per line
+last-error.json the newest failure, on its own
+exports/       bundles waiting to be sent
+README
+echo "--- sanad dir"
+ls -l "$DIR" 2>&1
 ls -l "$DIR" 2>&1
 
 LC="$(command -v launchctl 2>/dev/null)"

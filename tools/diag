@@ -1,7 +1,36 @@
 #!/bin/sh
-# one command that says why sanad is or is not up. Read-only.
+# one command that says why sanad is or is not up, and moves a log bundle.
+#   diag            read-only report
+#   diag export     ask the daemon for a bundle, then list it
+#   diag handover   confirm the bundle reached its destination, so the daemon
+#                   clears the log down to its rolling tail
 DIR=/var/mobile/sanad
 p() { printf '%s\n' "$*"; }
+
+case "$1" in
+export)
+    : > "$DIR/export-request" 2>/dev/null || { p "cannot write $DIR/export-request"; exit 1; }
+    p "asked for a bundle, waiting"
+    i=0
+    while [ $i -lt 10 ]; do
+        sleep 1
+        i=$((i + 1))
+        [ -s "$DIR/exports/latest-bundle.txt" ] && break
+    done
+    ls -l "$DIR/exports" 2>&1
+    p "send $DIR/exports/latest-bundle.txt"
+    exit 0
+    ;;
+handover)
+    : > "$DIR/handover-ok" 2>/dev/null || { p "cannot write $DIR/handover-ok"; exit 1; }
+    sleep 3
+    cat "$DIR/handover.json" 2>&1
+    p "log now:"
+    wc -l "$DIR/sanad.jsonl" 2>&1
+    exit 0
+    ;;
+esac
+
 p "=== sanad diag $(date) ==="
 p "uid=$(id 2>&1)"
 p "--- daemon binary"
@@ -15,12 +44,22 @@ LC="$(command -v launchctl 2>/dev/null)"; [ -n "$LC" ] || LC=/bin/launchctl
 "$LC" print system/com.abdullah.sanad.daemon 2>&1 | head -30
 p "--- boot marker"
 cat "$DIR/boot.json" 2>&1
+p "--- session"
+cat "$DIR/session.json" 2>&1
 p "--- state"
 cat "$DIR/state.json" 2>&1
 p "--- last notification"
 cat "$DIR/last-notification.json" 2>&1
+p "--- handover"
+cat "$DIR/handover.json" 2>&1
+p "--- bundles"
+ls -l "$DIR/exports" 2>&1 | tail -6
+p "--- log level"
+cat "$DIR/log-level" 2>&1
 p "--- launchd stderr"
 tail -n 20 "$DIR/launchd.err" 2>&1
-p "--- log"
-tail -n 30 "$DIR/sanad.log" 2>&1
+p "--- log tail"
+tail -n 20 "$DIR/sanad.jsonl" 2>&1
+p "--- plain log tail"
+tail -n 10 "$DIR/sanad.log" 2>&1
 p "=== end ==="
