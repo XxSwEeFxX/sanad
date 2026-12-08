@@ -100,7 +100,28 @@ Regenerating a topic is deleting the file and reopening the console; the app
 makes a new one and the daemon switches to it on its next two-second check.
 That is the revocation story, and it is manual.
 
-## What is not verified
+## Verified on the phone
 
-The relay has been compiled, packaged and reviewed here. It has not yet carried
-a command on the phone.
+First round trip, 2026-12-09, deb 0.2.5, app 0.1.9, daemon pid 1488 session
+s-20261209-011514-7c28d6. A `state` command published to the command topic was
+accepted, run, and its result published on the result topic about a second
+later:
+
+    {"v":1,"id":"probe-1796771760","ts":1796771761.0133519,"verb":"state","ok":true,
+     "error":null,"result":{"daemon":{"version":"0.2.5","pid":1488,
+     "session":"s-20261209-011514-7c28d6"},
+     "last_front":{"bundleId":"net.whatsapp.WhatsApp","name":"WhatsApp",
+     "ts":"2026-12-09T01:15:50.804+02:00"},
+     "state_now":{"bundleId":"net.whatsapp.WhatsApp","name":"WhatsApp",
+     "ts":1796771750.8051748}}}
+
+What that establishes: the daemon holds the stream, the gate opens on the
+switch, a command is accepted with its freshness and id checks, the verb runs,
+and the result reaches the second topic. What it does not establish: `open_app`
+(never exercised from the relay), behaviour across sleep and network changes
+(the reconnect path is written but has not been observed), and the revocation
+story (regenerating a topic is manual and untested).
+
+The launchd route that came before it is dead and should not be revived: the
+helper's job would not load through `launchctl bootstrap` on this phone, and the
+relay inside the daemon removed the need for it.
