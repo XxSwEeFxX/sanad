@@ -13,6 +13,10 @@ LDID=${LDID:-ldid}
 TARGET=${TARGET:-arm64-apple-ios15.0}
 VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$ROOT/Info.plist" 2>/dev/null \
           || sed -n '/CFBundleShortVersionString/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$ROOT/Info.plist")
+# A version has to name exactly one artifact: CI passes the run number, which
+# goes into CFBundleVersion and into the file name, so two builds of the same
+# source are never the same .tipa.
+BUILD=${BUILD_NUMBER:-$(sed -n '/CFBundleVersion/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$ROOT/Info.plist")}
 
 OUT="$REPO/out/tipa"
 APP="$OUT/Payload/Sanad.app"
@@ -31,14 +35,14 @@ echo "== compiling for $TARGET"
     "$ROOT/SanadNames.m" \
     -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore
 
-cp "$ROOT/Info.plist" "$APP/Info.plist"
+sed "/CFBundleVersion/{n;s|<string>.*</string>|<string>'"$BUILD"'</string>|;}" "$ROOT/Info.plist" > "$APP/Info.plist"
 cp "$ROOT/Icon-60@2x.png" "$ROOT/Icon-60@3x.png" "$APP/"
 printf 'APPL????' > "$APP/PkgInfo"
 
 echo "== signing"
 ( cd /tmp && "$LDID" -S"$ROOT/entitlements.plist" "$APP/Sanad" )
 
-TIP="$REPO/dist/Sanad-$VERSION.tipa"
+TIP="$REPO/dist/Sanad-$VERSION-b$BUILD.tipa"
 rm -f "$TIP"
 ( cd "$OUT" && zip -qry "$TIP" Payload )
 

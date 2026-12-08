@@ -56,6 +56,8 @@ jobs:
           SDK: /tmp/sdks/iPhoneOS16.5.sdk
           LDID: /tmp/ldid
           CC: clang
+          # one build number per build, carried into CFBundleVersion and the name
+          BUILD_NUMBER: ${{ github.run_number }}
         run: ./app/build-tipa.sh
 
       - name: Check the artifact before publishing it
@@ -76,13 +78,16 @@ jobs:
             gh release create "$TIPA_TAG" --prerelease \
               --title "Sanad app (.tipa), rolling" \
               --notes "Rolling build of the Sanad app for TrollStore. The daemon is a separate deb from the same repo."
-          # one asset only: the newest build, so nobody installs last week's
+          # the newest build only, plus the same bytes under a name that never
+          # moves so a link handed out earlier keeps working
+          cp "$TIP" /tmp/Sanad-latest.tipa
           gh release view "$TIPA_TAG" --json assets --jq '.assets[].name' | while read -r name; do
             [ -z "$name" ] && continue
             [ "$name" = "$(basename "$TIP")" ] && continue
+            [ "$name" = "Sanad-latest.tipa" ] && continue
             case "$name" in
               Sanad-*.tipa) gh release delete-asset "$TIPA_TAG" "$name" -y || true ;;
             esac
           done
-          gh release upload "$TIPA_TAG" "$TIP" --clobber
+          gh release upload "$TIPA_TAG" "$TIP" /tmp/Sanad-latest.tipa --clobber
           gh release view "$TIPA_TAG" --json url,assets

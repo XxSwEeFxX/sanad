@@ -7,7 +7,9 @@ CC=${CC:-clang}
 LDID=${LDID:-ldid}
 ROOT=$(cd "$(dirname "$0")" && pwd)
 OUT=$ROOT/out
-VERSION=$(awk '/^Version:/{print $2}' "$ROOT/debian/control")
+# A version has to name exactly one artifact. CI passes a per-build suffix
+# (0.2.1.ci.4817...), so two builds never share a version string.
+VERSION=${SANAD_VERSION:-$(awk '/^Version:/{print $2}' "$ROOT/debian/control")}
 ARCH=$(awk '/^Architecture:/{print $2}' "$ROOT/debian/control")
 
 rm -rf "$OUT"
@@ -32,8 +34,9 @@ cp "$OUT/sanadd" "$OUT/sign/sanadd"
 cp "$OUT/sign/sanadd" "$OUT/pkg/usr/libexec/sanad/sanadd"
 cp "$ROOT/tools/diag" "$OUT/pkg/usr/libexec/sanad/diag"
 cp "$ROOT/launchd/com.abdullah.sanad.daemon.plist" "$OUT/pkg/basebin/LaunchDaemons/"
-cp "$ROOT/debian/control" "$OUT/pkg/DEBIAN/control"
-cp "$ROOT/debian/postinst" "$ROOT/debian/postrm" "$OUT/pkg/DEBIAN/"
+sed "s/^Version: .*/Version: $VERSION/" "$ROOT/debian/control" > "$OUT/pkg/DEBIAN/control"
+sed "s/^VERSION=.*/VERSION=$VERSION/" "$ROOT/debian/postinst" > "$OUT/pkg/DEBIAN/postinst"
+cp "$ROOT/debian/postrm" "$OUT/pkg/DEBIAN/"
 
 chmod 755 "$OUT/pkg/usr/libexec/sanad/sanadd" "$OUT/pkg/usr/libexec/sanad/diag"
 chmod 755 "$OUT/pkg/DEBIAN/postinst" "$OUT/pkg/DEBIAN/postrm"

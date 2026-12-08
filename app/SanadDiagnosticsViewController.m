@@ -101,7 +101,11 @@ static NSArray *DaemonFiles(void) {
     self.canWrite = [d canWriteInbox];
 
     NSMutableString *head = [NSMutableString string];
-    [head appendFormat:@"session: %@\nsegment: %@\ndaemon:  %@\nboot:    pid %@", sid, seg, ver, pid];
+    [head appendFormat:@"session: %@\nsegment: %@\ndaemon:  %@\napp:     %@ (b%@)\nboot:    pid %@",
+     sid, seg, ver,
+     [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
+     [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?",
+     pid];
     double stamp = [boot[@"boot"] doubleValue];
     if (stamp > 0) {
         double ago = [[NSDate date] timeIntervalSince1970] - stamp;
