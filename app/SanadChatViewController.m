@@ -88,6 +88,14 @@
     self.view.backgroundColor = SANAD_BG;
     self.view.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
     self.title = @"سند";
+    /* The way out to a real answer. It is always there, because he may choose it
+     * at any point, and it says plainly that the answer arrives in WhatsApp. */
+    UIBarButtonItem *contact = [[UIBarButtonItem alloc] initWithTitle:@"اتصل بإنستنكت"
+                                                              style:UIBarButtonItemStylePlain
+                                                             target:self
+                                                             action:@selector(contactInstinctTapped)];
+    contact.tintColor = SANAD_ACCENT;
+    self.navigationItem.rightBarButtonItem = contact;
     _messages = [NSMutableArray array];
 
     _statusPill = [UIView new];
@@ -241,7 +249,7 @@
     [self addMessage:@"أنا سند. لسه في أول يوم ليّا، فكل حاجة بتكتبها بتروح للديمون وبترجعلي منه."
                 role:@"daemon"];
     /* said once, so a canned echo never reads as a broken model */
-    [self addMessage:@"قبل ما نبدأ: لسه مفيش موديل ورايا، فأي رد مني دلوقتي هو اللي الديمون شايفه، مش كلام مني."
+    [self addMessage:@"قبل ما نبدأ: لسه مفيش موديل ورايا، فأي رد مني دلوقتي هو اللي الديمون شايفه، مش كلام مني. لو عايز رد حقيقي، دوس «اتصل بإنستنكت» فوق والكلام هيكمل في واتساب."
                 role:@"daemon"];
     [self refresh];
     _timer = [NSTimer scheduledTimerWithTimeInterval:1.5 target:self selector:@selector(refresh) userInfo:nil repeats:YES];
@@ -312,6 +320,30 @@
 
 - (void)openConsole {
     if ([self.tabBarController.viewControllers count] > 1) self.tabBarController.selectedIndex = 1;
+}
+
+/* WhatsApp with the chat with Instinct open and what he typed already in the
+ * message box. The reply comes there, and the chat says so before it opens. */
+- (void)contactInstinctTapped {
+    static NSString *const instinctNumber = @"16508702892";
+    NSString *text = [self.field.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    NSMutableString *urlText = [NSMutableString stringWithFormat:@"whatsapp://send?phone=%@", instinctNumber];
+    if (text.length) {
+        NSMutableCharacterSet *allowed = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+        [allowed removeCharactersInString:@"&=?#+"];
+        NSString *encoded = [text stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+        if (encoded.length) [urlText appendFormat:@"&text=%@", encoded];
+    }
+
+    NSURL *url = [NSURL URLWithString:urlText];
+    if (!url || ![[UIApplication sharedApplication] canOpenURL:url]) {
+        [self addMessage:@"واتساب مش متثبت على الجهاز، فمش عارف أفتحلك الشات." role:@"daemon"];
+        return;
+    }
+    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+    [self addMessage:@"فاتحلك واتساب على شات إنستنكت، واللي كتبته هناك. الرد هييجي في واتساب، مش هنا."
+                role:@"daemon"];
 }
 
 - (void)openWhatsAppTapped {
