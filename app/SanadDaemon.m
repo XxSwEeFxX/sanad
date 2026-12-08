@@ -151,6 +151,29 @@ static NSString *sanad_process_name(pid_t pid) {
     } max:max];
 }
 
+- (NSDictionary *)lastFrontNotSelf {
+    static NSString *const ownBundle = @"com.abdullah.sanad.app";
+    NSArray<NSDictionary *> *history = [self history:200];
+    for (NSInteger i = (NSInteger)history.count - 1; i >= 0; i--) {
+        NSDictionary *rec = history[(NSUInteger)i];
+        NSDictionary *io = rec[@"in"];
+        if ([io isKindOfClass:[NSString class]]) {
+            NSData *raw = [(NSString *)io dataUsingEncoding:NSUTF8StringEncoding];
+            io = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:NULL] : nil;
+        }
+        if (![io isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *to = io[@"to"];
+        if (![to isKindOfClass:[NSDictionary class]]) continue;
+        NSString *bid = to[@"bundleId"];
+        if (!bid.length || [bid isEqualToString:ownBundle]) continue;
+        return @{ @"bundleId" : bid,
+                  @"name" : to[@"name"] ?: @"",
+                  @"ts" : rec[@"ts"] ?: @"",
+                  @"route" : io[@"route"] ?: @"" };
+    }
+    return nil;
+}
+
 - (NSArray<NSDictionary *> *)recentRecords:(NSUInteger)max {
     return [self recordsMatching:nil max:max];
 }

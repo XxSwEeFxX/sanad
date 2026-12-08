@@ -107,8 +107,11 @@ static NSArray *DaemonFiles(void) {
      [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?",
      pid];
     double stamp = [boot[@"boot"] doubleValue];
-    if (stamp > 0) {
-        double ago = [[NSDate date] timeIntervalSince1970] - stamp;
+    /* boot.json has two stamps: ts is when the daemon started, boot is when the
+     * device booted. The age line is about the daemon, so it reads ts. */
+    double started = [boot[@"ts"] doubleValue];
+    if (started > 0) {
+        double ago = [[NSDate date] timeIntervalSince1970] - started;
         [head appendFormat:@"، اشتغل قبل %@", [self human:ago]];
     }
     if (self.status == SanadDaemonStatusUp) {
@@ -122,7 +125,7 @@ static NSArray *DaemonFiles(void) {
     if (stamp > 0 && deviceBoot > 0 && fabs(deviceBoot - stamp) > 300.0) {
         [head appendString:@"\n⚠️ boot.json من تشغيل قديم للجهاز"];
     }
-    if (boot && ![ver isEqualToString:kExpectedDaemonVersion]) {
+    if (boot && ![ver hasPrefix:kExpectedDaemonVersion]) {
         [head appendFormat:@"\n⚠️ الدايمون على الجهاز %@ مش %@", ver, kExpectedDaemonVersion];
     }
     self.headerLabel.text = head;

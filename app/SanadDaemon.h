@@ -41,6 +41,11 @@ typedef NS_ENUM(NSInteger, SanadDaemonStatus) {
 
 /* frontmost.change records, oldest first. */
 - (NSArray<NSDictionary *> *)history:(NSUInteger)max;
+
+/* The newest frontmost.change whose target is not this app, as
+ * {bundleId, name, ts, route}, or nil when there is none yet. state.json cannot
+ * answer this: while the app is open the app itself is frontmost. */
+- (NSDictionary *)lastFrontNotSelf;
 /* the newest records of any kind, oldest first. */
 - (NSArray<NSDictionary *> *)recentRecords:(NSUInteger)max;
 

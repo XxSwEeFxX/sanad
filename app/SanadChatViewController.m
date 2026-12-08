@@ -240,6 +240,9 @@
 
     [self addMessage:@"أنا سند. لسه في أول يوم ليّا، فكل حاجة بتكتبها بتروح للديمون وبترجعلي منه."
                 role:@"daemon"];
+    /* said once, so a canned echo never reads as a broken model */
+    [self addMessage:@"قبل ما نبدأ: لسه مفيش موديل ورايا، فأي رد مني دلوقتي هو اللي الديمون شايفه، مش كلام مني."
+                role:@"daemon"];
     [self refresh];
     _timer = [NSTimer scheduledTimerWithTimeInterval:1.5 target:self selector:@selector(refresh) userInfo:nil repeats:YES];
 }
@@ -280,32 +283,20 @@
  * could not have written itself. */
 - (void)showLastFront {
     SanadDaemon *d = [SanadDaemon shared];
-    NSArray<NSDictionary *> *history = [d history:200];
-    for (NSInteger i = (NSInteger)history.count - 1; i >= 0; i--) {
-        NSDictionary *rec = history[(NSUInteger)i];
-        NSDictionary *io = rec[@"in"];
-        if ([io isKindOfClass:[NSString class]]) {
-            NSData *raw = [(NSString *)io dataUsingEncoding:NSUTF8StringEncoding];
-            io = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:NULL] : nil;
-        }
-        if (![io isKindOfClass:[NSDictionary class]]) continue;
-        NSDictionary *to = io[@"to"];
-        if (![to isKindOfClass:[NSDictionary class]]) continue;
-        NSString *bid = to[@"bundleId"];
-        if (!bid.length) continue;
-        if ([bid isEqualToString:@"com.abdullah.sanad.app"]) continue;
-
-        NSString *daemonName = to[@"name"];
-        NSString *shown = [SanadNames arabicNameForBundle:bid];
-        if (!shown.length) shown = daemonName.length ? daemonName : bid;
-        self.frontTitle.text = [NSString stringWithFormat:@"قدامك دلوقتي · %@", [self clockOf:rec[@"ts"]]];
-        self.frontValue.text = shown;
-        self.frontValue.textColor = SANAD_TEXT;
+    NSDictionary *front = [d lastFrontNotSelf];
+    if (!front) {
+        self.frontTitle.text = @"قدامك دلوقتي";
+        self.frontValue.text = [d isAlive] ? @"مفيش سجل لسه" : @"—";
+        self.frontValue.textColor = SANAD_MUTED;
         return;
     }
-    self.frontTitle.text = @"قدامك دلوقتي";
-    self.frontValue.text = [d isAlive] ? @"مفيش سجل لسه" : @"—";
-    self.frontValue.textColor = SANAD_MUTED;
+    NSString *bid = front[@"bundleId"];
+    NSString *daemonName = front[@"name"];
+    NSString *shown = [SanadNames arabicNameForBundle:bid];
+    if (!shown.length) shown = daemonName.length ? daemonName : bid;
+    self.frontTitle.text = [NSString stringWithFormat:@"قدامك دلوقتي · %@", [self clockOf:front[@"ts"]]];
+    self.frontValue.text = shown;
+    self.frontValue.textColor = SANAD_TEXT;
 }
 
 - (NSString *)clockOf:(id)ts {
@@ -353,9 +344,21 @@
         __strong typeof(weakSelf) self2 = weakSelf;
         if (!self2) return;
         if ([reply[@"ok"] boolValue]) {
-            NSDictionary *state = [[SanadDaemon shared] state];
-            NSString *front = state[@"name"] ?: state[@"bundleId"] ?: @"الشاشة الرئيسية";
-            [self2 addMessage:[NSString stringWithFormat:@"وصلني. قدامك دلوقتي: %@", front] role:@"daemon"];
+            /* the same record the card uses, so the card and the reply cannot
+             * disagree about where he was */
+            NSDictionary *front = [[SanadDaemon shared] lastFrontNotSelf];
+            NSString *text;
+            if (front) {
+                NSString *bid = front[@"bundleId"];
+                NSString *name = [SanadNames arabicNameForBundle:bid];
+                if (!name.length) name = ((NSString *)front[@"name"]).length ? front[@"name"] : bid;
+                text = [NSString stringWithFormat:@"الديمون سمعني. آخر تطبيق شافه: %@ · %@",
+                        name, [self2 clockOf:front[@"ts"]]];
+            } else {
+                text = @"الديمون سمعني، بس لسه مفيش سجل لتطبيق تاني عنده.";
+            }
+            [self2 addMessage:text role:@"daemon"];
+            [self2 showLastFront];
         } else {
             NSString *code = reply[@"error"] ?: @"?";
             if ([code isEqualToString:@"no-inbox"] || [code isEqualToString:@"inbox-refused"]) {
