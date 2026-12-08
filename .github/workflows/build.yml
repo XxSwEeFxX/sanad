@@ -47,3 +47,31 @@ jobs:
           git add -A
           git commit -qm "index $(date -u +%FT%TZ)"
           git push -q --force https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git gh-pages
+
+      # The install link has to live on github.com: cdn.jsdelivr.net did not
+      # resolve on his phone minutes after it worked, so the Sileo source is a
+      # second route, not the one to hand out.
+      - name: publish the deb as a release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEB_TAG: deb-latest
+        run: |
+          set -e
+          VERSION=$(awk '/^Version:/{print $2}' debian/control)
+          ARCH=$(awk '/^Architecture:/{print $2}' debian/control)
+          DEB="pool/com.abdullah.sanad/com.abdullah.sanad_${VERSION}_${ARCH}.deb"
+          test -f "$DEB"
+          sha256sum "$DEB"
+          gh release view "$DEB_TAG" >/dev/null 2>&1 || \
+            gh release create "$DEB_TAG" --prerelease \
+              --title "Sanad daemon (.deb), rolling" \
+              --notes "Rolling build of the Sanad daemon package. Download the .deb and install it with Sileo or Filza (install from file). The app is a separate .tipa on the tipa-latest release."
+          gh release view "$DEB_TAG" --json assets --jq '.assets[].name' | while read -r name; do
+            [ -z "$name" ] && continue
+            [ "$name" = "$(basename "$DEB")" ] && continue
+            case "$name" in
+              *.deb) gh release delete-asset "$DEB_TAG" "$name" -y || true ;;
+            esac
+          done
+          gh release upload "$DEB_TAG" "$DEB" --clobber
+          gh release view "$DEB_TAG" --json url,assets
