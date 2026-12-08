@@ -58,6 +58,10 @@ typedef NS_ENUM(NSInteger, SanadDaemonStatus) {
 - (void)setLevel:(NSString *)level completion:(void (^)(NSDictionary *reply))completion;
 - (void)requestExport:(void (^)(NSDictionary *reply))completion;
 - (void)confirmHandover:(void (^)(NSDictionary *reply))completion;
+/* Asks the root daemon to register the helper's job. The app cannot do that
+ * itself, and it is what makes the switch work when a package manager skipped
+ * the deb's postinst. */
+- (void)controlReload:(void (^)(NSDictionary *reply))completion;
 
 #pragma mark - the remote control helper
 

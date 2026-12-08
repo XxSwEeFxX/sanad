@@ -13,7 +13,7 @@
 
 /* The daemon version this app was built against; a different one in boot.json
  * means the deb on the phone is not the one that pairs with this build. */
-static NSString *const kExpectedDaemonVersion = @"0.2.3";
+static NSString *const kExpectedDaemonVersion = @"0.2.4";
 
 /* One line a root shell can take as-is. The plist is the stable copy the
  * postinst leaves behind, so it does not care what the jbroot name is now. */
@@ -161,10 +161,16 @@ static NSArray *DaemonFiles(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     for (NSString *name in DaemonFiles()) {
         NSString *path = [d.directory stringByAppendingPathComponent:name];
-        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
+        NSError *fErr = nil;
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:&fErr];
         NSMutableDictionary *row = [NSMutableDictionary dictionary];
         row[@"name"] = name;
         row[@"path"] = path;
+        if (!attrs && fErr && fErr.code == NSFileReadNoPermissionError) {
+            /* the file is there and root owns it: saying "missing" would send
+             * him looking for the wrong problem */
+            row[@"denied"] = @YES;
+        }
         if (attrs) {
             row[@"size"] = attrs[NSFileSize];
             row[@"date"] = attrs[NSFileModificationDate];
@@ -238,15 +244,28 @@ static NSArray *DaemonFiles(void) {
         return;
     }
     [self refresh];
-    [self say:want ? @"التحكم شغال. التليفون بقى سامع على موضوع الأوامر، وهيظهر في سجل التحكم أول سطر لما يتوصل."
-                   : @"التحكم مقفول. مفيش حاجة بتتسمع دلوقتي، والسجل بيسجل آخر سطر."];
+    if (!want) {
+        [self say:@"التحكم مقفول. مفيش حاجة بتتسمع دلوقتي."];
+        return;
+    }
+    /* The helper's job is a root daemon and only the daemon can register it,
+     * which is what makes the switch work after an install that skipped the
+     * postinst. */
+    [[SanadDaemon shared] controlReload:^(NSDictionary *reply) {
+        BOOL loaded = [reply[@"result"][@"loaded"] boolValue];
+        if (loaded) {
+            [self say:@"التحكم شغال والمساعد اتحمّل. أول سطر في سجل التحكم هيبان تحت بعد ثانية."];
+        } else {
+            [self say:@"المفتاح اتكتب، بس تحميل المساعد فشل. شوف آخر سطر في سجل التحكم تحت، ولو فاضي ابعتلي bundle التشخيص."];
+        }
+        [self refresh];
+    }];
 }
 
-- (NSString *)controlBootstrapCommand {
-    NSString *plist = self.control[@"jobPlist"];
-    if (!plist.length) return nil;
-    return [NSString stringWithFormat:
-            @"launchctl bootout system/com.abdullah.sanad.control; launchctl bootstrap system %@", plist];
+/* One line, no paths, nothing to get wrong: kickstart restarts the job in
+ * place, so the new binary runs and the daemon sets the control folder up. */
+- (NSString *)daemonRestartCommand {
+    return @"launchctl kickstart -k system/com.abdullah.sanad.daemon";
 }
 
 - (void)copyTopic:(NSString *)topic label:(NSString *)label {
@@ -336,7 +355,11 @@ static NSArray *DaemonFiles(void) {
             return [parts componentsJoinedByString:@"\n\n"];
         }
         if (self.controlMadeHere) {
-            [parts addObject:@"مجلد control كان ناقص فعملته دلوقتي. معناها إن postinst الـ deb مامشاش وقت التثبيت، ووظيفة com.abdullah.sanad.control مش متسجلة عند launchd. الأمر اللي تحت بيسجلها، مرة واحدة، من تيرمنال root."];
+            [parts addObject:@"مجلد control كان ناقص فعملته دلوقتي، لأني بشتغل بنفس المستخدم اللي المساعد بيشتغل بيه."];
+        } else if (![self.control[@"dirExists"] boolValue]) {
+            [parts addObject:@"مجلد control مش موجود ومعايا مش صلاحية أعمله، لأن /var/mobile/sanad ملك root. الدايمون بيعمله بنفسه من 0.2.4 أول ما يشتغل، فحدّث الـ deb وأعد تشغيل الدايمون بالأمر اللي تحت."];
+        } else if (![self.control[@"writable"] boolValue]) {
+            [parts addObject:@"مجلد control موجود بس مش مكتوب ليّا، يعني ملك root. الدايمون بيصلح الملكية بنفسه من 0.2.4، فحدّث الـ deb وأعد تشغيل الدايمون بالأمر اللي تحت."];
         }
         NSDate *date = self.control[@"logDate"];
         NSString *line = self.control[@"logLine"];
@@ -394,9 +417,9 @@ static NSArray *DaemonFiles(void) {
             return cell;
         }
         if (indexPath.row == 4) {
-            cell.textLabel.text = @"انسخ أمر تشغيل مساعد التحكم";
+            cell.textLabel.text = @"انسخ أمر إعادة تشغيل الدايمون";
             cell.textLabel.font = [UIFont systemFontOfSize:15];
-            cell.textLabel.textColor = [self controlBootstrapCommand] ? SANAD_ACCENT : SANAD_MUTED;
+            cell.textLabel.textColor = SANAD_ACCENT;
             return cell;
         }
         BOOL cmd = indexPath.row == 1;
@@ -455,7 +478,8 @@ static NSArray *DaemonFiles(void) {
         NSDateFormatter *df = [NSDateFormatter new];
         df.dateFormat = @"dd/MM HH:mm";
         NSDate *date = f[@"date"];
-        NSString *meta = date ? [df stringFromDate:date] : @"مش موجود";
+        NSString *meta = date ? [df stringFromDate:date]
+                              : ([f[@"denied"] boolValue] ? @"موجود بس مفيش صلاحية — ملك root" : @"مش موجود");
         if (f[@"size"]) meta = [NSString stringWithFormat:@"%@ · %@ بايت", meta, f[@"size"]];
         NSString *text = [NSString stringWithFormat:@"%@\n%@", f[@"name"], meta];
         if (f[@"preview"]) text = [text stringByAppendingFormat:@"\n%@", f[@"preview"]];
@@ -496,10 +520,8 @@ static NSArray *DaemonFiles(void) {
         if (indexPath.row == 1) { [self copyTopic:self.cmdTopic label:@"موضوع الأوامر"]; return; }
         if (indexPath.row == 2) { [self copyTopic:self.resTopic label:@"موضوع النتايج"]; return; }
         if (indexPath.row == 4) {
-            NSString *command = [self controlBootstrapCommand];
-            if (!command.length) { [self say:@"مفيش plist للمساعد على الجهاز، يعني الـ deb أقدم من 0.2.2."]; return; }
-            [UIPasteboard generalPasteboard].string = command;
-            [self say:@"الأمر على الكليبورد. الزقه في تيرمنال كـ root مرة واحدة بعد ما تفتح الجيلبريك."];
+            [UIPasteboard generalPasteboard].string = [self daemonRestartCommand];
+            [self say:@"الأمر على الكليبورد. الزقه في تيرمنال كـ root مرة واحدة: بيعيد تشغيل الدايمون على النسخة الجديدة، وهي بتعمل مجلد التحكم بنفسها."];
             return;
         }
         if (indexPath.row == 3) {

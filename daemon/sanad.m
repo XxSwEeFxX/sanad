@@ -17,10 +17,13 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <dirent.h>
+#import <fcntl.h>
 #import <limits.h>
 #import <signal.h>
+#import <spawn.h>
 #import <pwd.h>
 #import <sys/stat.h>
+#import <sys/wait.h>
 #import <sys/sysctl.h>
 #import <sys/time.h>
 #import <sys/utsname.h>
@@ -377,6 +380,114 @@ static void ensure_app_dirs(void) {
     chmod(DONE_DIR, 0755);
 }
 
+/* ---- the remote control folder -------------------------------------------
+ * The helper runs as mobile, so control/ and everything in it belongs to
+ * mobile. The postinst does that, but on this phone the deb comes through a
+ * package manager and the chown does not always land, and when it does not the
+ * app sees a folder it cannot write and a switch that will not stay on. Root
+ * can put it right on every start, which makes the switch independent of an
+ * install script having run. */
+
+#define CONTROL_DIR SANAD_DIR "/control"
+#define CONTROL_PLIST SANAD_DIR "/com.abdullah.sanad.control.plist"
+#define DAEMON_PLIST SANAD_DIR "/com.abdullah.sanad.daemon.plist"
+
+static NSString *sanad_jbroot(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *roots = @[ @"/private/var/containers/Bundle/Application",
+                        @"/var/mobile/Containers/Shared/AppGroup",
+                        @"/private/var/mobile/Containers/Shared/AppGroup" ];
+    for (NSString *root in roots) {
+        for (NSString *name in [fm contentsOfDirectoryAtPath:root error:NULL]) {
+            if (![name hasPrefix:@".jbroot-"]) continue;
+            NSString *dir = [root stringByAppendingPathComponent:name];
+            NSString *bin = [dir stringByAppendingPathComponent:@"usr/libexec/sanad/sanadd"];
+            if ([fm isExecutableFileAtPath:bin]) return dir;
+        }
+    }
+    return nil;
+}
+
+/* Stable copies, so a restart command never has to carry a jbroot name that
+ * changes when the bootstrap app is reinstalled. */
+static void copy_plists_for_restart(void) {
+    NSString *root = sanad_jbroot();
+    if (!root.length) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *name in @[ @"com.abdullah.sanad.daemon.plist",
+                              @"com.abdullah.sanad.control.plist" ]) {
+        NSString *src = [NSString stringWithFormat:@"%@/basebin/LaunchDaemons/%@", root, name];
+        NSString *dst = [NSString stringWithFormat:@"%s/%@", SANAD_DIR, name];
+        if (![fm fileExistsAtPath:src]) continue;
+        if ([fm fileExistsAtPath:dst]) [fm removeItemAtPath:dst error:NULL];
+        if ([fm copyItemAtPath:src toPath:dst error:NULL]) chmod(dst.UTF8String, 0644);
+    }
+}
+
+static void ensure_control_dir(void) {
+    struct passwd *pw = getpwnam("mobile");
+    uid_t uid = pw ? pw->pw_uid : 501;
+    gid_t gid = pw ? pw->pw_gid : 501;
+    mkdir(CONTROL_DIR, 0700);
+    chown(CONTROL_DIR, uid, gid);
+    chmod(CONTROL_DIR, 0700);
+    const char *files[] = { "enabled", "topic-cmd", "topic-res", "seen", "control.log" };
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/%s", CONTROL_DIR, files[i]);
+        int fd = open(path, O_CREAT | O_WRONLY, 0600);
+        if (fd >= 0) close(fd);
+        chown(path, uid, gid);
+        chmod(path, 0600);
+    }
+}
+
+static BOOL control_wanted(void) {
+    FILE *f = fopen(CONTROL_DIR "/enabled", "r");
+    if (!f) return NO;
+    char buf[8] = { 0 };
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    return n > 0 && buf[0] == '1';
+}
+
+static int run_launchctl(NSArray<NSString *> *args) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    char *argv[8];
+    int i = 0;
+    argv[i++] = (char *)"/bin/launchctl";
+    for (NSString *a in args) if (i < 7) argv[i++] = (char *)a.UTF8String;
+    argv[i] = NULL;
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, "/bin/launchctl", &actions, NULL, argv, NULL);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc != 0) return -rc;
+    int status = 0;
+    for (int k = 0; k < 50; k++) {
+        if (waitpid(pid, &status, 0) == pid) break;
+        usleep(100000);
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/* Loads the helper's job now. Root only, and safe to repeat: bootout of a job
+ * that is not there just fails and the bootstrap is what matters. */
+static BOOL control_reload(void) {
+    ensure_control_dir();
+    copy_plists_for_restart();
+    if (access(CONTROL_PLIST, R_OK) != 0) {
+        SLOG(SANAD_LEVEL_WARNING, "control.reload", @"no plist at %s", CONTROL_PLIST);
+        return NO;
+    }
+    run_launchctl(@[ @"bootout", @"system/com.abdullah.sanad.control" ]);
+    int rc = run_launchctl(@[ @"bootstrap", @"system", @CONTROL_PLIST ]);
+    SLOG(SANAD_LEVEL_INFO, "control.reload", @"bootstrap rc=%d", rc);
+    return rc == 0;
+}
+
 static void answer_command(NSString *name, NSDictionary *payload) {
     NSString *path = [@OUT_DIR stringByAppendingPathComponent:name];
     NSData *d = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
@@ -421,6 +532,10 @@ static void handle_command_file(NSString *path, NSString *name) {
             BOOL ok = do_handover();
             if (ok) answer_command(name, @{ @"ok" : @YES, @"result" : @{ @"cleared" : @YES } });
             else answer_command(name, @{ @"ok" : @NO, @"error" : @"handover not verified" });
+        } else if ([c isEqualToString:@"control_reload"]) {
+            /* the app cannot register a root daemon itself, so it asks for it */
+            BOOL loaded = control_reload();
+            answer_command(name, @{ @"ok" : @YES, @"result" : @{ @"loaded" : @(loaded) } });
         } else if ([c isEqualToString:@"open_app"]) {
             NSString *bid = cmd[@"bundle_id"];
             if (![bid isKindOfClass:[NSString class]] || !bid.length) {
@@ -516,6 +631,13 @@ int main(int argc, char **argv) {
                                  @"boot": @(boot_time()), @"version": ver,
                                  @"device": device,
                                  @"session": [NSString stringWithUTF8String:sanad_log_session()] });
+
+        ensure_control_dir();
+        copy_plists_for_restart();
+        if (control_wanted()) {
+            SLOG(SANAD_LEVEL_INFO, "control.start", @"switch is on, loading the helper job");
+            control_reload();
+        }
 
         // first look at the frontmost app, so the boot notification can name it
         NSDictionary *first = poll_frontmost();

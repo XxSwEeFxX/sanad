@@ -1,7 +1,7 @@
 #!/bin/sh
 # sanad postinst. Never fails the install; everything is logged.
 set +e
-VERSION=0.2.3
+VERSION=0.2.4
 DIR=/var/mobile/sanad
 mkdir -p "$DIR" 2>/dev/null
 if ( : >>"$DIR/install.log" ) 2>/dev/null; then exec >>"$DIR/install.log" 2>&1; fi

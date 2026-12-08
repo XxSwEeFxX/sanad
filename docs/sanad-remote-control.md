@@ -118,3 +118,19 @@ The console decides this from what is on disk, not from a version string.
       launchctl bootstrap system <the plist path it prints>
 
 That is the only step the app cannot do for itself: registering a root daemon.
+
+## Why root sets the folder up on every start
+
+The deb can arrive through a package manager that does not finish the postinst,
+and then `control/` is either missing or owned by root, which looks to the app
+exactly like an old deb. From 0.2.4 the daemon does the part that needs root
+itself, on every start: it makes `control/` owned by mobile (0700), makes the
+five files inside it, and writes stable copies of both launchd plists into
+`/var/mobile/sanad`. If `control/enabled` says 1 it also registers the helper's
+job with launchd.
+
+The app cannot do any of that, so the switch asks the daemon over the inbox
+(`control_reload`), and the only manual step left is restarting the daemon once
+after a new deb lands, with no path in it:
+
+    launchctl kickstart -k system/com.abdullah.sanad.daemon

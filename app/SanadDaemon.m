@@ -378,6 +378,10 @@ static NSString *sanad_random_topic(void) {
     [self sendCommand:@{ @"cmd" : @"export" } completion:completion];
 }
 
+- (void)controlReload:(void (^)(NSDictionary *))completion {
+    [self sendCommand:@{ @"cmd" : @"control_reload" } completion:completion];
+}
+
 - (void)confirmHandover:(void (^)(NSDictionary *))completion {
     [self sendCommand:@{ @"cmd" : @"handover" } completion:completion];
 }
