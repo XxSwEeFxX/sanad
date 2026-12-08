@@ -30,7 +30,9 @@ jobs:
           set -e
           # one version per build, so a version string always names one artifact
           BASE=$(awk '/^Version:/{print $2}' debian/control)
-          echo "SANAD_VERSION=${BASE}.ci.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          # GITHUB_ENV only reaches later steps, so export it here as well
+          export SANAD_VERSION="${BASE}.ci.${GITHUB_RUN_NUMBER}"
+          echo "SANAD_VERSION=$SANAD_VERSION" >> "$GITHUB_ENV"
           SDK=/tmp/sdks/iPhoneOS16.5.sdk ./build.sh
 
       - name: index
