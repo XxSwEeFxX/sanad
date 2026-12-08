@@ -396,8 +396,11 @@
             if ([code isEqualToString:@"no-inbox"] || [code isEqualToString:@"inbox-refused"]) {
                 [self2 addMessage:@"الدايمون شغال، بس مفيش inbox على الجهاز، يعني الـ deb اللي متثبت 0.2.0. نزّل 0.2.1 عشان أقدر أوصله أوامر."
                             role:@"daemon"];
+            } else if ([code isEqualToString:@"no-reply"]) {
+                [self2 addMessage:@"الدايمون لسه ماردّش. مش معناه إنه واقع: هو بيسأل عن التطبيق اللي قدامك بين كل أمر والتاني، والرد ممكن يتأخر. ابعت تاني."
+                            role:@"daemon"];
             } else {
-                [self2 addMessage:[NSString stringWithFormat:@"مردش عليّا: %@", code] role:@"daemon"];
+                [self2 addMessage:[NSString stringWithFormat:@"مفيش رد: %@", code] role:@"daemon"];
             }
         }
     }];

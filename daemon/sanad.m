@@ -548,7 +548,14 @@ int main(int argc, char **argv) {
                     last[@"ts"] = @([[NSDate date] timeIntervalSince1970]);
                     write_json(@STATE_PATH, last);
                 }
-                for (int i = 0; i < 20 && gRun; i++) usleep(100000);
+                /* The inbox is serviced every 100 ms, not once per two-second
+                 * pass: a ping that landed just after a pass, behind a
+                 * frontmost poll that itself takes seconds, read on the phone
+                 * as a timeout even though the daemon was about to answer. */
+                for (int i = 0; i < 20 && gRun; i++) {
+                    usleep(100000);
+                    service_triggers();
+                }
             }
         }
         SLOG(SANAD_LEVEL_INFO, "boot.exit", @"exiting on signal");

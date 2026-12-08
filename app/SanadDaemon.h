@@ -65,6 +65,16 @@ typedef NS_ENUM(NSInteger, SanadDaemonStatus) {
  * switch is one file; the two topics are made once, on the phone, and are the
  * only thing a stranger would need to send it a verb. */
 - (NSString *)controlDirectory;
+/* Where the helper actually is: the stable copy the postinst leaves, or the one
+ * inside the jbroot. Empty when the deb on the phone predates it. */
+- (NSString *)helperPath;
+- (NSString *)controlJobPlistPath;
+/* What is really on disk, so the console can say why the switch is locked
+ * instead of guessing at a deb version. */
+- (NSDictionary *)controlInfo;
+/* Makes control/ when the helper is installed but the postinst never got that
+ * far. NO when there is no helper to drive. */
+- (BOOL)ensureControlDirectory;
 - (BOOL)canWriteControl;
 - (BOOL)controlEnabled;
 - (BOOL)setControlEnabled:(BOOL)on;

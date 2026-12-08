@@ -123,6 +123,81 @@ static NSString *sanad_process_name(pid_t pid) {
 
 /* YES only when the 0.2.2 deb made control/ and mobile can write to it. Every
  * control in the remote section hangs off this. */
+static NSArray<NSString *> *sanad_jbroot_globs(void) {
+    return @[ @"/private/var/containers/Bundle/Application/.jbroot-*",
+              @"/var/mobile/Containers/Shared/AppGroup/.jbroot-*",
+              @"/private/var/mobile/Containers/Shared/AppGroup/.jbroot-*" ];
+}
+
+- (NSString *)helperPath {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *stable = [self.directory stringByAppendingPathComponent:@"sanadctl"];
+    if ([fm isExecutableFileAtPath:stable]) return stable;
+    for (NSString *glob in sanad_jbroot_globs()) {
+        NSArray *dirs = [fm contentsOfDirectoryAtPath:[glob stringByDeletingLastPathComponent] error:NULL];
+        for (NSString *name in dirs) {
+            if (![name hasPrefix:@".jbroot-"]) continue;
+            NSString *candidate = [[[glob stringByDeletingLastPathComponent]
+                                    stringByAppendingPathComponent:name]
+                                   stringByAppendingPathComponent:@"usr/libexec/sanad/sanadctl"];
+            if ([fm isExecutableFileAtPath:candidate]) return candidate;
+        }
+    }
+    return nil;
+}
+
+- (NSString *)controlJobPlistPath {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *stable = [self.directory stringByAppendingPathComponent:@"com.abdullah.sanad.control.plist"];
+    if ([fm fileExistsAtPath:stable]) return stable;
+    NSString *helper = [self helperPath];
+    if ([helper hasSuffix:@"/usr/libexec/sanad/sanadctl"]) {
+        NSString *root = [helper stringByDeletingLastPathComponent];      /* .../usr/libexec/sanad */
+        root = [[root stringByDeletingLastPathComponent] stringByDeletingLastPathComponent]; /* jbroot */
+        NSString *plist = [root stringByAppendingPathComponent:@"basebin/LaunchDaemons/com.abdullah.sanad.control.plist"];
+        if ([fm fileExistsAtPath:plist]) return plist;
+    }
+    return nil;
+}
+
+- (NSDictionary *)controlInfo {
+    NSString *dir = [self controlDirectory];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    BOOL exists = [fm fileExistsAtPath:dir isDirectory:&isDir] && isDir;
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    info[@"dir"] = dir;
+    info[@"dirExists"] = @(exists);
+    info[@"writable"] = @(exists && [fm isWritableFileAtPath:dir]);
+    info[@"helper"] = [self helperPath] ?: @"";
+    info[@"jobPlist"] = [self controlJobPlistPath] ?: @"";
+    NSString *log = [dir stringByAppendingPathComponent:@"control.log"];
+    NSDictionary *attrs = [fm attributesOfItemAtPath:log error:NULL];
+    if (attrs) {
+        info[@"logDate"] = attrs[NSFileModificationDate];
+        NSString *text = [NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:NULL];
+        NSArray *lines = [text componentsSeparatedByString:@"\n"];
+        for (NSInteger i = (NSInteger)lines.count - 1; i >= 0; i--) {
+            NSString *line = [lines[(NSUInteger)i] stringByTrimmingCharactersInSet:
+                              [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (line.length) { info[@"logLine"] = line; break; }
+        }
+    }
+    return info;
+}
+
+- (BOOL)ensureControlDirectory {
+    if ([self canWriteControl]) return YES;
+    /* No helper on disk means an older deb, and a switch that would drive
+     * nothing: say so rather than making a folder that leads nowhere. */
+    if (![self helperPath]) return NO;
+    [[NSFileManager defaultManager] createDirectoryAtPath:[self controlDirectory]
+                             withIntermediateDirectories:YES
+                                              attributes:@{ NSFilePosixPermissions : @(0700) }
+                                                   error:NULL];
+    return [self canWriteControl];
+}
+
 - (BOOL)canWriteControl {
     NSString *path = [self controlDirectory];
     BOOL isDir = NO;
@@ -275,7 +350,9 @@ static NSString *sanad_random_topic(void) {
     NSString *replyPath = [[self pathFor:@"out"] stringByAppendingPathComponent:name];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDictionary *reply = nil;
-        for (int i = 0; i < 40; i++) {   // up to 2 s
+        /* 12 s: the daemon polls the frontmost app between inbox passes, and a
+         * poll can take seconds, so a reply at 2 s is normal, not a failure. */
+        for (int i = 0; i < 240; i++) {
             NSData *d = [NSData dataWithContentsOfFile:replyPath];
             if (d.length) {
                 id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
@@ -284,7 +361,7 @@ static NSString *sanad_random_topic(void) {
             usleep(50 * 1000);
         }
         if (!completion) return;
-        NSDictionary *final = reply ?: @{ @"ok" : @NO, @"error" : @"timeout" };
+        NSDictionary *final = reply ?: @{ @"ok" : @NO, @"error" : @"no-reply" };
         dispatch_async(dispatch_get_main_queue(), ^{ completion(final); });
     });
 }

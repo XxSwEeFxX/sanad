@@ -13,7 +13,7 @@
 
 /* The daemon version this app was built against; a different one in boot.json
  * means the deb on the phone is not the one that pairs with this build. */
-static NSString *const kExpectedDaemonVersion = @"0.2.2";
+static NSString *const kExpectedDaemonVersion = @"0.2.3";
 
 /* One line a root shell can take as-is. The plist is the stable copy the
  * postinst leaves behind, so it does not care what the jbroot name is now. */
@@ -39,6 +39,8 @@ static NSArray *DaemonFiles(void) {
 @property (nonatomic) BOOL canWrite;
 @property (nonatomic, strong) UISwitch *remote;
 @property (nonatomic) BOOL canControl;
+@property (nonatomic, copy) NSDictionary *control;
+@property (nonatomic) BOOL controlMadeHere;
 @property (nonatomic, copy) NSString *cmdTopic;
 @property (nonatomic, copy) NSString *resTopic;
 @end
@@ -138,8 +140,14 @@ static NSArray *DaemonFiles(void) {
     self.headerLabel.text = head;
     self.headerLabel.textColor = self.status == SanadDaemonStatusUp ? SANAD_TEXT : SANAD_WARN;
 
-    /* the remote section needs the 0.2.2 deb: control/ owned by mobile */
-    self.canControl = [d canWriteControl];
+    /* What is on disk decides this, not a version string. The helper being
+     * installed but control/ missing means the postinst never finished, so the
+     * app makes the folder itself and says that it did. No helper at all means
+     * the deb is older than the switch and the switch stays locked. */
+    NSDictionary *before = [d controlInfo];
+    self.canControl = [d ensureControlDirectory];
+    self.control = [d controlInfo];
+    self.controlMadeHere = self.canControl && ![before[@"dirExists"] boolValue];
     self.cmdTopic = self.canControl ? [d commandTopic] : nil;
     self.resTopic = self.canControl ? [d resultTopic] : nil;
     self.remote.on = self.canControl ? [d controlEnabled] : NO;
@@ -234,6 +242,13 @@ static NSArray *DaemonFiles(void) {
                    : @"التحكم مقفول. مفيش حاجة بتتسمع دلوقتي، والسجل بيسجل آخر سطر."];
 }
 
+- (NSString *)controlBootstrapCommand {
+    NSString *plist = self.control[@"jobPlist"];
+    if (!plist.length) return nil;
+    return [NSString stringWithFormat:
+            @"launchctl bootout system/com.abdullah.sanad.control; launchctl bootstrap system %@", plist];
+}
+
 - (void)copyTopic:(NSString *)topic label:(NSString *)label {
     if (!topic.length) { [self say:@"الموضوع لسه ماتولدش."]; return; }
     [UIPasteboard generalPasteboard].string = topic;
@@ -299,7 +314,7 @@ static NSArray *DaemonFiles(void) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 1) return 4;
+    if (section == 1) return 5;
     if (section == 2) return self.status == SanadDaemonStatusUp ? 2 : 3;
     if (section == 3) return (NSInteger)self.files.count;
     return (NSInteger)self.records.count;
@@ -315,10 +330,24 @@ static NSArray *DaemonFiles(void) {
 /* A disabled control with a reason, not a tap that does nothing. */
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 1) {
+        NSMutableArray *parts = [NSMutableArray array];
         if (!self.canControl) {
-            return @"التحكم مقفول: الـ deb اللي على الجهاز أقدم من 0.2.2، فمفيش مجلد control. نزّل 0.2.2 الأول.";
+            [parts addObject:@"مفيش مساعد تحكم على الجهاز (usr/libexec/sanad/sanadctl)، يعني الـ deb اللي متثبت أقدم من 0.2.2. نزّل 0.2.3 الأول."];
+            return [parts componentsJoinedByString:@"\n\n"];
         }
-        return @"لما تشغله، التليفون بيفضل سامع على موضوع الأوامر. اللي يعرف الموضوعين يقدر يسأل عن حالة التطبيقات المفتوحة، ويفتح تطبيق واحد من اللستة المسموحة. مفيش حاجة تانية، ومفيش حاجة بتتنفذ من غيرك. النتايج بترجع على الموضوع التاني زي ما هي من غير تشفير، فمتبعتش الموضوعين لحد مش واثق فيه.";
+        if (self.controlMadeHere) {
+            [parts addObject:@"مجلد control كان ناقص فعملته دلوقتي. معناها إن postinst الـ deb مامشاش وقت التثبيت، ووظيفة com.abdullah.sanad.control مش متسجلة عند launchd. الأمر اللي تحت بيسجلها، مرة واحدة، من تيرمنال root."];
+        }
+        NSDate *date = self.control[@"logDate"];
+        NSString *line = self.control[@"logLine"];
+        if (date && line.length) {
+            [parts addObject:[NSString stringWithFormat:@"آخر سطر في سجل المساعد، قبل %@: %@",
+                              [self human:[[NSDate date] timeIntervalSinceDate:date]], line]];
+        } else {
+            [parts addObject:@"سجل المساعد لسه فاضي: ما اتصلش ولا مرة. إما المفتاح مقفول، أو الوظيفة نفسها مش شغالة."];
+        }
+        [parts addObject:@"النتايج بترجع على الموضوع التاني زي ما هي، من غير تشفير. اللي يعرف الموضوعين يقدر يطلب الحالة ويفتح تطبيق من اللستة، ومش أكتر."];
+        return [parts componentsJoinedByString:@"\n\n"];
     }
     if (section == 2 && !self.canWrite) {
         return @"الأوامر مقفولة: مفيش inbox على الجهاز، يعني الـ deb اللي متثبت 0.2.0. نزّل 0.2.1 عشان مستوى السجل والتصدير والتسليم يشتغلوا.";
@@ -362,6 +391,12 @@ static NSArray *DaemonFiles(void) {
             cell.textLabel.text = @"انسخ الموضوعين — ابعتهم لإنستنكت مرة واحدة";
             cell.textLabel.font = [UIFont systemFontOfSize:15];
             cell.textLabel.textColor = SANAD_ACCENT;
+            return cell;
+        }
+        if (indexPath.row == 4) {
+            cell.textLabel.text = @"انسخ أمر تشغيل مساعد التحكم";
+            cell.textLabel.font = [UIFont systemFontOfSize:15];
+            cell.textLabel.textColor = [self controlBootstrapCommand] ? SANAD_ACCENT : SANAD_MUTED;
             return cell;
         }
         BOOL cmd = indexPath.row == 1;
@@ -460,6 +495,13 @@ static NSArray *DaemonFiles(void) {
     if (indexPath.section == 1) {
         if (indexPath.row == 1) { [self copyTopic:self.cmdTopic label:@"موضوع الأوامر"]; return; }
         if (indexPath.row == 2) { [self copyTopic:self.resTopic label:@"موضوع النتايج"]; return; }
+        if (indexPath.row == 4) {
+            NSString *command = [self controlBootstrapCommand];
+            if (!command.length) { [self say:@"مفيش plist للمساعد على الجهاز، يعني الـ deb أقدم من 0.2.2."]; return; }
+            [UIPasteboard generalPasteboard].string = command;
+            [self say:@"الأمر على الكليبورد. الزقه في تيرمنال كـ root مرة واحدة بعد ما تفتح الجيلبريك."];
+            return;
+        }
         if (indexPath.row == 3) {
             if (!self.cmdTopic.length || !self.resTopic.length) { [self say:@"الموضوعين لسه ماتولدوش."]; return; }
             [UIPasteboard generalPasteboard].string =

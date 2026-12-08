@@ -101,3 +101,20 @@ story, and it is worth knowing that it is manual.
 The helper has been compiled, signed, and packaged, and the postinst that
 installs it has been reviewed here. It has not run on the phone yet: nothing in
 this document has been observed working on a device.
+
+## If the switch is locked
+
+The console decides this from what is on disk, not from a version string.
+
+- No `sanadctl` anywhere (the stable copy or the one in the jbroot) means the
+  installed deb predates the helper, and the switch stays locked.
+- A `sanadctl` present but no `control/` means the deb is new and the postinst
+  never finished, so `com.abdullah.sanad.control` was never handed to launchd.
+  The app makes `control/` itself in that case, because it runs as the same user
+  the helper runs as, and the console says so and offers the one command that
+  registers the job:
+
+      launchctl bootout system/com.abdullah.sanad.control
+      launchctl bootstrap system <the plist path it prints>
+
+That is the only step the app cannot do for itself: registering a root daemon.
