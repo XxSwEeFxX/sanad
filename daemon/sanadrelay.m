@@ -32,8 +32,12 @@ static const NSTimeInterval kFreshness = 300.0;   /* five minutes */
 static const NSTimeInterval kMaxBackoff = 60.0;
 
 static NSArray<NSString *> *allowList(void) {
-    return @[ @"net.whatsapp.WhatsApp" ];
+    return @[ @"net.whatsapp.WhatsApp", @"com.google.ios.youtube" ];
 }
+
+/* A leaked topic should not turn the phone into a toy: thirty accepted commands
+ * a minute, then a refusal that is published once. */
+static const NSUInteger kMaxPerMinute = 30;
 
 #define RLOG(op, fmt, ...) \
     sanad_log_write(SANAD_LEVEL_INFO, "relay", __func__, op, NULL, NULL, 0.0, fmt, ##__VA_ARGS__)
@@ -145,6 +149,7 @@ static NSDictionary *stateAnswer(void) {
 @property (nonatomic) BOOL running;
 @property (nonatomic) BOOL saidWaiting;
 @property (nonatomic) dispatch_source_t timer;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *recent;
 @end
 
 @implementation SanadRelay
@@ -160,6 +165,7 @@ static NSDictionary *stateAnswer(void) {
         _publishSession = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]];
         _buffer = [NSMutableData data];
         _seen = [NSMutableOrderedSet orderedSet];
+        _recent = [NSMutableArray array];
         _backoff = 1.0;
         [self loadSeen];
     }
@@ -186,6 +192,14 @@ static NSDictionary *stateAnswer(void) {
 }
 
 - (BOOL)enabled { return [readText(@(ENABLED_PATH)) isEqualToString:@"1"]; }
+
+- (BOOL)rateAllows:(double)now {
+    while (self.recent.count && now - self.recent.firstObject.doubleValue > 60.0)
+        [self.recent removeObjectAtIndex:0];
+    if (self.recent.count >= kMaxPerMinute) return NO;
+    [self.recent addObject:@(now)];
+    return YES;
+}
 
 - (void)startTimer {
     self.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.queue);
@@ -353,6 +367,15 @@ didReceiveResponse:(NSURLResponse *)response
     }
     [self rememberSeen:ident];
 
+    if (![self rateAllows:now]) {
+        RLOG("relay.ratelimit", "rate-limited, %lu in the last minute", (unsigned long)self.recent.count);
+        ctlLog(@"drop %@: rate-limited", verb);
+        [self publish:@{ @"v" : @1, @"id" : ident, @"ts" : @(now), @"verb" : verb,
+                         @"ok" : @NO, @"result" : (id)[NSNull null],
+                         @"error" : @"rate-limited" }];
+        return;
+    }
+
     NSDictionary *result = nil;
     if ([verb isEqualToString:@"state"]) {
         result = @{ @"ok" : @YES, @"result" : stateAnswer() };
@@ -366,6 +389,24 @@ didReceiveResponse:(NSURLResponse *)response
             int launched = sanad_relay_open_app(bid.UTF8String);
             result = launched ? @{ @"ok" : @YES, @"result" : @{ @"bundleId" : bid } }
                               : @{ @"ok" : @NO, @"error" : @"launch failed" };
+        }
+    } else if ([verb isEqualToString:@"youtube_search"]) {
+        NSString *q = cmd[@"args"][@"q"];
+        if (![q isKindOfClass:[NSString class]]) {
+            result = @{ @"ok" : @NO, @"error" : @"no-query" };
+        } else {
+            NSString *trimmed = [q stringByTrimmingCharactersInSet:
+                                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (trimmed.length == 0) {
+                result = @{ @"ok" : @NO, @"error" : @"empty-query" };
+            } else if ([trimmed dataUsingEncoding:NSUTF8StringEncoding].length > 200) {
+                result = @{ @"ok" : @NO, @"error" : @"query-too-long" };
+            } else if (sanad_relay_open_youtube_search(trimmed.UTF8String)) {
+                result = @{ @"ok" : @YES, @"result" : @{ @"query" : trimmed,
+                                                         @"opened" : @"youtube-search" } };
+            } else {
+                result = @{ @"ok" : @NO, @"error" : @"open failed" };
+            }
         }
     } else {
         result = @{ @"ok" : @NO, @"error" : @"unknown-verb" };

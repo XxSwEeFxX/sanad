@@ -53,13 +53,28 @@ signature and no shared secret.
 | --- | --- | --- |
 | `state` | none | answers with the frontmost app and the last `frontmost.change` record that was not this app |
 | `open_app` | `{"bundle": "net.whatsapp.WhatsApp"}` | opens that app |
+| `youtube_search` | `{"q": "<text>"}` | opens YouTube on the results for that search |
 
 `open_app` only accepts bundle ids on a short allow-list, and the allow-list is
-checked twice: once in the relay and once more in the daemon's launcher.
-WhatsApp is the only entry today.
+checked twice: once in the relay and once more in the daemon's launcher. The
+list is WhatsApp and YouTube.
+
+`youtube_search` is shaped so it cannot become a general URL opener. The scheme
+and the host are fixed in the daemon's binary (`https://www.youtube.com/results?
+search_query=`), no scheme or host ever crosses in a command, the query is
+trimmed, refused when empty, refused over 200 bytes, and percent-encoded with
+`& = ? # + % ;` removed so it cannot add a second parameter. It opens the URL
+through the same LaunchServices path the launcher uses. It cannot press play:
+search results are as far as this goes, and the finger stays his.
 
 There is no shell, no file read outside the state answer, no settings change,
 no install, and no way to add a verb from the outside.
+
+## The rate cap
+
+At most thirty accepted commands a minute. Past that the relay refuses with
+`rate-limited`, logs it, and publishes that refusal once. A leaked topic should
+not turn the phone into a toy.
 
 ## Results, and the part that is not private
 

@@ -130,7 +130,8 @@ static NSDictionary<NSString *, id> *installed_apps(void) {
 /* The one action the remote helper may ask for, and only these bundle ids.
  * The helper checks the same list, so a mistake in either place is caught. */
 static BOOL app_allowed(NSString *bid) {
-    return [bid isEqualToString:@"net.whatsapp.WhatsApp"];
+    return [bid isEqualToString:@"net.whatsapp.WhatsApp"] ||
+           [bid isEqualToString:@"com.google.ios.youtube"];
 }
 
 /* Launch through LaunchServices, which a platform-application daemon may use,
@@ -164,6 +165,42 @@ int sanad_relay_open_app(const char *bundle) {
     NSString *bid = [NSString stringWithUTF8String:bundle];
     if (!bid.length || !app_allowed(bid)) return 0;
     return launch_app(bid) ? 1 : 0;
+}
+
+/* A YouTube search. The scheme and the host are fixed here in the binary and
+ * never come from a command, so this cannot become a general open_url: the only
+ * thing that crosses is the query, already trimmed and length-checked by the
+ * relay, and it is percent-encoded so it cannot add arguments of its own. */
+int sanad_relay_open_youtube_search(const char *query) {
+    if (!query || !*query) return 0;
+    NSString *q = [NSString stringWithUTF8String:query];
+    if (q.length == 0) return 0;
+    NSMutableCharacterSet *set = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+    /* keep the whole search term inside search_query= and nothing else */
+    [set removeCharactersInString:@"&=?#+%;"];
+    NSString *encoded = [q stringByAddingPercentEncodingWithAllowedCharacters:set];
+    if (encoded.length == 0) return 0;
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
+        @"https://www.youtube.com/results?search_query=%@", encoded]];
+    if (!url) return 0;
+    Class ws = NSClassFromString(@"LSApplicationWorkspace");
+    if (!ws) return 0;
+    id w = ((id_call)objc_msgSend)(ws, @selector(defaultWorkspace));
+    if ([w respondsToSelector:@selector(openURL:withOptions:error:)]) {
+        if (((BOOL (*)(id, SEL, id, id, void *))objc_msgSend)(w, @selector(openURL:withOptions:error:),
+                                                              url, @{}, NULL))
+            return 1;
+    }
+    if ([w respondsToSelector:@selector(openURL:withOptions:)]) {
+        if (((BOOL (*)(id, SEL, id, id))objc_msgSend)(w, @selector(openURL:withOptions:), url, @{}))
+            return 1;
+    }
+    if ([w respondsToSelector:@selector(openSensitiveURL:withOptions:error:)]) {
+        if (((BOOL (*)(id, SEL, id, id, void *))objc_msgSend)(w, @selector(openSensitiveURL:withOptions:error:),
+                                                              url, @{}, NULL))
+            return 1;
+    }
+    return 0;
 }
 
 static NSString *frontmost_from_backboard(NSDictionary *apps, NSString **route) {

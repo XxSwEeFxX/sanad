@@ -13,7 +13,7 @@
 
 /* The daemon version this app was built against; a different one in boot.json
  * means the deb on the phone is not the one that pairs with this build. */
-static NSString *const kExpectedDaemonVersion = @"0.2.5";
+static NSString *const kExpectedDaemonVersion = @"0.2.6";
 
 /* One line a root shell can take as-is. The plist is the stable copy the
  * postinst leaves behind, so it does not care what the jbroot name is now. */
@@ -374,7 +374,8 @@ static NSArray *DaemonFiles(void) {
         } else {
             [parts addObject:@"سجل المساعد لسه فاضي: ما اتصلش ولا مرة. إما المفتاح مقفول، أو الوظيفة نفسها مش شغالة."];
         }
-        [parts addObject:@"النتايج بترجع على الموضوع التاني زي ما هي، من غير تشفير. اللي يعرف الموضوعين يقدر يطلب الحالة ويفتح تطبيق من اللستة، ومش أكتر."];
+        [parts addObject:@"اللي يعرف الموضوعين يقدر يعمل تلاتة حاجات: يسأل عن الحالة، يفتح واتساب أو يوتيوب، ويبعث بحث على يوتيوب يتفتح على النتايج. مش أكتر من كده، ومفيش كتابة ولا دوس على الشاشة."];
+        [parts addObject:@"النتايج بترجع على الموضوع التاني زي ما هي، من غير تشفير."];
         return [parts componentsJoinedByString:@"\n\n"];
     }
     if (section == 2 && !self.canWrite) {

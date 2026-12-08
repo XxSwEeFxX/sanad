@@ -17,4 +17,8 @@ void sanad_relay_start(void);
  * 1 launched, 0 refused or failed. */
 int sanad_relay_open_app(const char *bundle);
 
+/* Implemented in sanad.m: open YouTube on a search. The scheme and host are
+ * fixed in the daemon; only the already-checked query crosses. 1 opened. */
+int sanad_relay_open_youtube_search(const char *query);
+
 #endif
