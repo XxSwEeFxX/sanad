@@ -143,6 +143,15 @@ static NSArray<NSString *> *sanad_jbroot_globs(void) {
             if ([fm isExecutableFileAtPath:candidate]) return candidate;
         }
     }
+    /* The daemon records where it runs from. That is the one place a helper
+     * shipped in the same deb is certain to sit, whatever the jbroot is called
+     * and whether or not the app is allowed to list its container. */
+    NSString *exe = [self boot][@"exe"];
+    if ([exe isKindOfClass:[NSString class]] && exe.length) {
+        NSString *candidate = [[exe stringByDeletingLastPathComponent]
+                               stringByAppendingPathComponent:@"sanadctl"];
+        if ([fm isExecutableFileAtPath:candidate]) return candidate;
+    }
     return nil;
 }
 

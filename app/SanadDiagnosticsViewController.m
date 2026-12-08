@@ -351,7 +351,12 @@ static NSArray *DaemonFiles(void) {
     if (section == 1) {
         NSMutableArray *parts = [NSMutableArray array];
         if (!self.canControl) {
-            [parts addObject:@"مفيش مساعد تحكم على الجهاز (usr/libexec/sanad/sanadctl)، يعني الـ deb اللي متثبت أقدم من 0.2.2. نزّل 0.2.3 الأول."];
+            NSString *exe = [[SanadDaemon shared] boot][@"exe"];
+            if ([exe isKindOfClass:[NSString class]] && exe.length) {
+                [parts addObject:[NSString stringWithFormat:@"مفيش sanadctl جنب الدايمون. الدايمون شغال من %@، والمفروض المساعد يبقى جنبه. ده معناه إن الـ deb اللي اتحمّل مامشاش لآخره أو إن الملف اتشال. نزّل 0.2.4 وأعد تشغيل الدايمون.", exe]];
+            } else {
+                [parts addObject:@"مفيش مساعد تحكم على الجهاز، والـ deb اللي متثبت أقدم من النسخة اللي فيها المساعد. نزّل 0.2.4 الأول."];
+            }
             return [parts componentsJoinedByString:@"\n\n"];
         }
         if (self.controlMadeHere) {

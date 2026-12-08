@@ -17,6 +17,7 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <dirent.h>
+#import <mach-o/dyld.h>
 #import <fcntl.h>
 #import <limits.h>
 #import <signal.h>
@@ -28,6 +29,7 @@
 #import <sys/time.h>
 #import <sys/utsname.h>
 #import <unistd.h>
+#include <stdlib.h>
 
 #include "sanadlog.h"
 
@@ -488,6 +490,19 @@ static BOOL control_reload(void) {
     return rc == 0;
 }
 
+/* Where this binary actually is, and the jbroot it came from. Both go into
+ * boot.json: when a file the deb should have laid down is missing, this is the
+ * one fact that says whether the package landed somewhere the app is not
+ * looking, instead of guessing. */
+static NSString *sanad_exe_path(void) {
+    char buf[PATH_MAX];
+    uint32_t size = sizeof buf;
+    if (_NSGetExecutablePath(buf, &size) != 0) return nil;
+    char resolved[PATH_MAX];
+    if (!realpath(buf, resolved)) return nil;
+    return [NSString stringWithUTF8String:resolved];
+}
+
 static void answer_command(NSString *name, NSDictionary *payload) {
     NSString *path = [@OUT_DIR stringByAppendingPathComponent:name];
     NSData *d = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
@@ -630,8 +645,17 @@ int main(int argc, char **argv) {
                                  @"pid": @(getpid()), @"uid": @(geteuid()),
                                  @"boot": @(boot_time()), @"version": ver,
                                  @"device": device,
-                                 @"session": [NSString stringWithUTF8String:sanad_log_session()] });
+                                 @"session": [NSString stringWithUTF8String:sanad_log_session()],
+                                 @"exe": sanad_exe_path() ?: @"" });
 
+        NSString *exe = sanad_exe_path();
+        if (exe.length) {
+            NSString *helper = [[exe stringByDeletingLastPathComponent]
+                                stringByAppendingPathComponent:@"sanadctl"];
+            if (access(helper.UTF8String, X_OK) != 0)
+                SLOG(SANAD_LEVEL_WARNING, "control.helper",
+                     @"no sanadctl next to %@ — the deb did not lay it down there", exe);
+        }
         ensure_control_dir();
         copy_plists_for_restart();
         if (control_wanted()) {
