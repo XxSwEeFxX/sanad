@@ -1,0 +1,30 @@
+name: enable-pages
+on:
+  push:
+    branches: [ main ]
+    paths: [ '.github/workflows/enable-pages.yml' ]
+permissions:
+  contents: write
+  pages: write
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: create pages site from gh-pages branch
+        run: |
+          code=$(curl -s -o /tmp/r.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/pages" \
+            -d '{"source":{"branch":"gh-pages","path":"/"}}')
+          echo "HTTP $code"
+          cat /tmp/r.json
+          { echo "http=$code"; cat /tmp/r.json; } > .pages-probe.txt
+          git config user.name "sanad-ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add -f .pages-probe.txt
+          git commit -m "pages probe result [skip ci]" || true
+          git push origin HEAD:refs/heads/pages-probe || true
+          case "$code" in 200|201|409) exit 0 ;; *) exit 1 ;; esac
