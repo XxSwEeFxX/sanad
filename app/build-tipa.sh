@@ -26,7 +26,9 @@ echo "== compiling for $TARGET"
     "$ROOT/SanadAppDelegate.m" \
     "$ROOT/SanadChatViewController.m" \
     "$ROOT/SanadDiagnosticsViewController.m" \
+    "$ROOT/SanadFileViewController.m" \
     "$ROOT/SanadDaemon.m" \
+    "$ROOT/SanadNames.m" \
     -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore
 
 cp "$ROOT/Info.plist" "$APP/Info.plist"

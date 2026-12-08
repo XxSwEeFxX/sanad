@@ -8,6 +8,12 @@
  */
 #import <Foundation/Foundation.h>
 
+typedef NS_ENUM(NSInteger, SanadDaemonStatus) {
+    SanadDaemonStatusUp = 0,
+    SanadDaemonStatusDown,
+    SanadDaemonStatusUnknown,
+};
+
 @interface SanadDaemon : NSObject
 
 + (instancetype)shared;
@@ -19,9 +25,19 @@
 - (NSDictionary *)session;
 - (NSDictionary *)boot;
 
-/* pid alive and boot.json belongs to this boot. */
+/* Alive on kill(pid, 0) returning 0 or EPERM, gone only on ESRCH, and unknown
+ * for any other answer: the contract forbids claiming the daemon is down
+ * without ESRCH. downReason carries the why for down and for unknown. */
+- (SanadDaemonStatus)status;
 - (BOOL)isAlive;
 - (NSString *)downReason;
+
+/* YES only when the deb on the phone made inbox/ and mobile can write to it,
+ * which is what every write control in the console depends on. */
+- (BOOL)canWriteInbox;
+
+/* The device's own boot time, for reading boot.json honestly. */
+- (double)deviceBootTime;
 
 /* frontmost.change records, oldest first. */
 - (NSArray<NSDictionary *> *)history:(NSUInteger)max;

@@ -1,12 +1,15 @@
 /* SanadChatViewController.m -- the app's face: a chat with سند.
  *
- * The card at the top is the daemon's account of what is in front, read from
- * state.json, not the app's guess. The words you type go to the daemon through
- * inbox/ and its answer comes back through out/. When the daemon is down the
- * screen still works and says so in one line.
+ * The card at the top is the daemon's account of what was in front before this
+ * app came up: the newest frontmost.change record in sanad.jsonl whose target
+ * is not this app. state.json cannot be used, because while he is looking at
+ * the app the app is the frontmost app. The words you type go to the daemon
+ * through inbox/ and its answer comes back through out/. When the daemon is
+ * down the screen still works and says so in one line.
  */
 #import "SanadChatViewController.h"
 #import "SanadDaemon.h"
+#import "SanadNames.h"
 #import "SanadTheme.h"
 
 @interface SanadBubbleCell : UITableViewCell
@@ -254,26 +257,66 @@
 
 - (void)refresh {
     SanadDaemon *d = [SanadDaemon shared];
-    BOOL up = [d isAlive];
-    self.statusLabel.text = up ? @"الديمون شغال" : @"الدايمون مش شغال";
-    self.statusLabel.textColor = up ? SANAD_OK : SANAD_WARN;
-
-    NSDictionary *state = [d state];
-    NSString *name = state[@"name"];
-    NSString *bid = state[@"bundleId"];
-    if (!up) {
-        self.frontValue.text = @"—";
-        self.frontValue.textColor = SANAD_MUTED;
-    } else if (name.length) {
-        self.frontValue.text = name;
-        self.frontValue.textColor = SANAD_TEXT;
-    } else if (bid.length) {
-        self.frontValue.text = bid;
-        self.frontValue.textColor = SANAD_TEXT;
+    SanadDaemonStatus status = [d status];
+    /* the version is the one the daemon itself wrote in boot.json, so the pill
+     * and the console never disagree about what is on the phone */
+    NSString *ver = [d boot][@"version"];
+    if (status == SanadDaemonStatusUp) {
+        self.statusLabel.text = ver.length ? [NSString stringWithFormat:@"الدايمون شغال · %@", ver] : @"الدايمون شغال";
+        self.statusLabel.textColor = SANAD_OK;
+    } else if (status == SanadDaemonStatusUnknown) {
+        self.statusLabel.text = @"مش متأكد من الدايمون، دوس تشوف";
+        self.statusLabel.textColor = SANAD_MUTED;
     } else {
-        self.frontValue.text = @"الشاشة الرئيسية";
-        self.frontValue.textColor = SANAD_MUTED;
+        self.statusLabel.text = @"الدايمون مش شغال";
+        self.statusLabel.textColor = SANAD_WARN;
     }
+
+    [self showLastFront];
+}
+
+/* The newest record whose target is not this app. That is the daemon's own
+ * account of where he was, which is the thing worth showing: a value the app
+ * could not have written itself. */
+- (void)showLastFront {
+    SanadDaemon *d = [SanadDaemon shared];
+    NSArray<NSDictionary *> *history = [d history:200];
+    for (NSInteger i = (NSInteger)history.count - 1; i >= 0; i--) {
+        NSDictionary *rec = history[(NSUInteger)i];
+        NSDictionary *io = rec[@"in"];
+        if ([io isKindOfClass:[NSString class]]) {
+            NSData *raw = [(NSString *)io dataUsingEncoding:NSUTF8StringEncoding];
+            io = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:NULL] : nil;
+        }
+        if (![io isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *to = io[@"to"];
+        if (![to isKindOfClass:[NSDictionary class]]) continue;
+        NSString *bid = to[@"bundleId"];
+        if (!bid.length) continue;
+        if ([bid isEqualToString:@"com.abdullah.sanad.app"]) continue;
+
+        NSString *daemonName = to[@"name"];
+        NSString *shown = [SanadNames arabicNameForBundle:bid];
+        if (!shown.length) shown = daemonName.length ? daemonName : bid;
+        self.frontTitle.text = [NSString stringWithFormat:@"قدامك دلوقتي · %@", [self clockOf:rec[@"ts"]]];
+        self.frontValue.text = shown;
+        self.frontValue.textColor = SANAD_TEXT;
+        return;
+    }
+    self.frontTitle.text = @"قدامك دلوقتي";
+    self.frontValue.text = [d isAlive] ? @"مفيش سجل لسه" : @"—";
+    self.frontValue.textColor = SANAD_MUTED;
+}
+
+- (NSString *)clockOf:(id)ts {
+    if (![ts isKindOfClass:[NSString class]] || [(NSString *)ts length] < 16) return @"؟";
+    NSString *stamp = (NSString *)ts;
+    NSDateFormatter *df = [NSDateFormatter new];
+    df.dateFormat = @"yyyy-MM-dd";
+    NSString *today = [df stringFromDate:[NSDate date]];
+    NSString *hhmm = [stamp substringWithRange:NSMakeRange(11, 5)];
+    if ([[stamp substringToIndex:10] isEqualToString:today]) return hhmm;
+    return [NSString stringWithFormat:@"%@ %@", [stamp substringWithRange:NSMakeRange(5, 5)], hhmm];
 }
 
 - (void)openConsole {
@@ -300,7 +343,7 @@
     self.field.text = @"";
 
     SanadDaemon *d = [SanadDaemon shared];
-    if (![d isAlive]) {
+    if ([d status] == SanadDaemonStatusDown) {
         [self addMessage:[NSString stringWithFormat:@"الدايمون مش شغال: %@", [d downReason] ?: @"مفيش إشارة منه"]
                     role:@"daemon"];
         return;
@@ -314,7 +357,13 @@
             NSString *front = state[@"name"] ?: state[@"bundleId"] ?: @"الشاشة الرئيسية";
             [self2 addMessage:[NSString stringWithFormat:@"وصلني. قدامك دلوقتي: %@", front] role:@"daemon"];
         } else {
-            [self2 addMessage:[NSString stringWithFormat:@"مردش عليّا: %@", reply[@"error"] ?: @"؟"] role:@"daemon"];
+            NSString *code = reply[@"error"] ?: @"?";
+            if ([code isEqualToString:@"no-inbox"] || [code isEqualToString:@"inbox-refused"]) {
+                [self2 addMessage:@"الدايمون شغال، بس مفيش inbox على الجهاز، يعني الـ deb اللي متثبت 0.2.0. نزّل 0.2.1 عشان أقدر أوصله أوامر."
+                            role:@"daemon"];
+            } else {
+                [self2 addMessage:[NSString stringWithFormat:@"مردش عليّا: %@", code] role:@"daemon"];
+            }
         }
     }];
 }

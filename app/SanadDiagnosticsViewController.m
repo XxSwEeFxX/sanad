@@ -1,13 +1,30 @@
 /* SanadDiagnosticsViewController.m -- the console from
  * docs/debug-console-spec.md, inside the app.
  *
- * It reads the daemon's own files: session and segment in the header, the last
- * 200 records, level chips that go through the daemon (set_level), export then
- * share then handover, and one tap that copies the bundle for a chat.
+ * It reads the daemon's own files: session and segment in the header, the files
+ * a dead daemon leaves behind (install.log, launchd.err, launch.log, boot.json),
+ * the last 200 records, level chips that go through the daemon (set_level),
+ * export then share then handover, and one tap that copies the bundle for a chat.
  */
 #import "SanadDiagnosticsViewController.h"
 #import "SanadDaemon.h"
+#import "SanadFileViewController.h"
 #import "SanadTheme.h"
+
+/* The daemon version this app was built against; a different one in boot.json
+ * means the deb on the phone is not the one that pairs with this build. */
+static NSString *const kExpectedDaemonVersion = @"0.2.1";
+
+/* One line a root shell can take as-is. The plist is the stable copy the
+ * postinst leaves behind, so it does not care what the jbroot name is now. */
+static NSString *const kRestartCommand =
+    @"launchctl bootout system/com.abdullah.sanad.daemon; "
+    @"launchctl bootstrap system /var/mobile/sanad/com.abdullah.sanad.daemon.plist";
+
+static NSArray *DaemonFiles(void) {
+    return @[ @"boot.json", @"install.log", @"launchd.err", @"launch.log",
+              @"last-error.json", @"session.json" ];
+}
 
 @interface SanadDiagnosticsViewController () <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *table;
@@ -15,8 +32,11 @@
 @property (nonatomic, strong) UISegmentedControl *levels;
 @property (nonatomic, strong) UISwitch *errorsOnly;
 @property (nonatomic, strong) NSArray<NSDictionary *> *records;
+@property (nonatomic, strong) NSArray<NSDictionary *> *files;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, copy) NSString *lastBundle;
+@property (nonatomic) SanadDaemonStatus status;
+@property (nonatomic) BOOL canWrite;
 @end
 
 @implementation SanadDiagnosticsViewController
@@ -64,6 +84,11 @@
 
 - (void)dealloc { [_timer invalidate]; }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refresh];
+}
+
 - (void)refresh {
     SanadDaemon *d = [SanadDaemon shared];
     NSDictionary *session = [d session];
@@ -71,11 +96,55 @@
     NSString *sid = session[@"session"] ?: @"—";
     NSString *seg = [NSString stringWithFormat:@"%@", session[@"segment"] ?: @"0"];
     NSString *ver = boot[@"version"] ?: @"—";
-    BOOL up = [d isAlive];
-    self.headerLabel.text = [NSString stringWithFormat:
-        @"session: %@\nsegment: %@\nversion: %@\ndaemon:  %@",
-        sid, seg, ver, up ? @"up" : [NSString stringWithFormat:@"down — %@", [d downReason] ?: @"?"]];
-    self.headerLabel.textColor = up ? SANAD_TEXT : SANAD_WARN;
+    NSString *pid = boot[@"pid"] ? [NSString stringWithFormat:@"%@", boot[@"pid"]] : @"—";
+    self.status = [d status];
+    self.canWrite = [d canWriteInbox];
+
+    NSMutableString *head = [NSMutableString string];
+    [head appendFormat:@"session: %@\nsegment: %@\ndaemon:  %@\nboot:    pid %@", sid, seg, ver, pid];
+    double stamp = [boot[@"boot"] doubleValue];
+    if (stamp > 0) {
+        double ago = [[NSDate date] timeIntervalSince1970] - stamp;
+        [head appendFormat:@"، اشتغل قبل %@", [self human:ago]];
+    }
+    if (self.status == SanadDaemonStatusUp) {
+        [head appendString:@"\nstate:   up"];
+    } else if (self.status == SanadDaemonStatusUnknown) {
+        [head appendFormat:@"\nstate:   مش متأكد — %@", [d downReason] ?: @"؟"];
+    } else {
+        [head appendFormat:@"\nstate:   down — %@", [d downReason] ?: @"؟"];
+    }
+    double deviceBoot = [d deviceBootTime];
+    if (stamp > 0 && deviceBoot > 0 && fabs(deviceBoot - stamp) > 300.0) {
+        [head appendString:@"\n⚠️ boot.json من تشغيل قديم للجهاز"];
+    }
+    if (boot && ![ver isEqualToString:kExpectedDaemonVersion]) {
+        [head appendFormat:@"\n⚠️ الدايمون على الجهاز %@ مش %@", ver, kExpectedDaemonVersion];
+    }
+    self.headerLabel.text = head;
+    self.headerLabel.textColor = self.status == SanadDaemonStatusUp ? SANAD_TEXT : SANAD_WARN;
+
+    /* every write control depends on the inbox the 0.2.1 deb makes */
+    self.levels.enabled = self.canWrite;
+    for (UIBarButtonItem *item in self.navigationItem.rightBarButtonItems) item.enabled = self.canWrite;
+
+    NSMutableArray *files = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *name in DaemonFiles()) {
+        NSString *path = [d.directory stringByAppendingPathComponent:name];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
+        NSMutableDictionary *row = [NSMutableDictionary dictionary];
+        row[@"name"] = name;
+        row[@"path"] = path;
+        if (attrs) {
+            row[@"size"] = attrs[NSFileSize];
+            row[@"date"] = attrs[NSFileModificationDate];
+            NSString *preview = [self previewOf:path];
+            if (preview.length) row[@"preview"] = preview;
+        }
+        [files addObject:row];
+    }
+    self.files = files;
 
     NSArray *all = [d recentRecords:200];
     if (self.errorsOnly.isOn) {
@@ -88,12 +157,52 @@
     [self.table reloadData];
 }
 
+- (NSString *)human:(double)seconds {
+    if (seconds < 90) return [NSString stringWithFormat:@"%.0f ثانية", seconds];
+    if (seconds < 5400) return [NSString stringWithFormat:@"%.0f دقيقة", seconds / 60];
+    if (seconds < 172800) return [NSString stringWithFormat:@"%.0f ساعة", seconds / 3600];
+    return [NSString stringWithFormat:@"%.0f يوم", seconds / 86400];
+}
+
+/* The newest non-empty line, which for install.log is the postinst's last word
+ * and for launchd.err is the last thing the daemon said before it died. */
+- (NSString *)previewOf:(NSString *)path {
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!fh) return nil;
+    NSString *text = nil;
+    @try {
+        unsigned long long size = [fh seekToEndOfFile];
+        const unsigned long long window = 8 * 1024;
+        [fh seekToFileOffset:size > window ? size - window : 0];
+        NSData *data = [fh readDataToEndOfFile];
+        text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    } @catch (NSException *e) {
+        text = nil;
+    }
+    [fh closeFile];
+    if (!text.length) return nil;
+    NSArray *lines = [text componentsSeparatedByString:@"\n"];
+    for (NSInteger i = (NSInteger)lines.count - 1; i >= 0; i--) {
+        NSString *line = [lines[(NSUInteger)i] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (line.length) {
+            if (line.length > 120) line = [[line substringToIndex:120] stringByAppendingString:@"…"];
+            return line;
+        }
+    }
+    return nil;
+}
+
 - (void)levelChanged {
     NSArray *names = @[ @"DEBUG", @"INFO", @"WARNING", @"ERROR" ];
     NSString *want = names[(NSUInteger)self.levels.selectedSegmentIndex];
     [[SanadDaemon shared] setLevel:want completion:^(NSDictionary *reply) {
         NSLog(@"sanad: set_level %@ -> %@", want, reply);
     }];
+}
+
+- (void)copyRestartCommand {
+    [UIPasteboard generalPasteboard].string = kRestartCommand;
+    [self say:@"الأمر على الكليبورد. الزقه في تيرمنال كـ root بعد ما تفتح الجيلبريك."];
 }
 
 - (void)exportTapped {
@@ -144,17 +253,27 @@
     [self presentViewController:a animated:YES completion:nil];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+#pragma mark - table
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 1) return 2;
+    if (section == 1) return self.status == SanadDaemonStatusUp ? 2 : 3;
+    if (section == 2) return (NSInteger)self.files.count;
     return (NSInteger)self.records.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 2) return [NSString stringWithFormat:@"آخر %lu سطر", (unsigned long)self.records.count];
+    if (section == 2) return @"ملفات الدايمون — دوس على أي ملف";
+    if (section == 3) return [NSString stringWithFormat:@"آخر %lu سطر", (unsigned long)self.records.count];
     return nil;
+}
+
+/* A disabled control with a reason, not a tap that does nothing. */
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section != 1 || self.canWrite) return nil;
+    return @"الأوامر مقفولة: مفيش inbox على الجهاز، يعني الـ deb اللي متثبت 0.2.0. نزّل 0.2.1 عشان مستوى السجل والتصدير والتسليم يشتغلوا.";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -171,19 +290,23 @@
             [self.headerLabel.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
             [self.headerLabel.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
         ]];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
+
     if (indexPath.section == 1) {
-        UIView *view = indexPath.row == 0 ? self.levels : nil;
-        if (view) {
-            view.translatesAutoresizingMaskIntoConstraints = NO;
-            [cell.contentView addSubview:view];
+        if (indexPath.row == 0) {
+            self.levels.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell.contentView addSubview:self.levels];
             [NSLayoutConstraint activateConstraints:@[
-                [view.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
-                [view.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
-                [view.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+                [self.levels.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+                [self.levels.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+                [self.levels.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
             ]];
-        } else {
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+        if (indexPath.row == 1) {
             cell.textLabel.text = @"الأخطاء بس";
             cell.textLabel.font = [UIFont systemFontOfSize:15];
             cell.textLabel.textColor = SANAD_TEXT;
@@ -193,8 +316,35 @@
                 [self.errorsOnly.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
                 [self.errorsOnly.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
             ]];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
         }
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"انسخ أمر تشغيل الدايمون";
+        cell.textLabel.font = [UIFont systemFontOfSize:15];
+        cell.textLabel.textColor = SANAD_ACCENT;
+        return cell;
+    }
+
+    if (indexPath.section == 2) {
+        NSDictionary *f = self.files[(NSUInteger)indexPath.row];
+        NSDateFormatter *df = [NSDateFormatter new];
+        df.dateFormat = @"dd/MM HH:mm";
+        NSDate *date = f[@"date"];
+        NSString *meta = date ? [df stringFromDate:date] : @"مش موجود";
+        if (f[@"size"]) meta = [NSString stringWithFormat:@"%@ · %@ بايت", meta, f[@"size"]];
+        NSString *text = [NSString stringWithFormat:@"%@\n%@", f[@"name"], meta];
+        if (f[@"preview"]) text = [text stringByAppendingFormat:@"\n%@", f[@"preview"]];
+        NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:text];
+        [attr addAttributes:@{NSFontAttributeName : [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightSemibold],
+                              NSForegroundColorAttributeName : SANAD_TEXT}
+                      range:NSMakeRange(0, ((NSString *)f[@"name"]).length)];
+        NSUInteger restStart = ((NSString *)f[@"name"]).length;
+        [attr addAttributes:@{NSFontAttributeName : [UIFont systemFontOfSize:11],
+                              NSForegroundColorAttributeName : SANAD_MUTED}
+                      range:NSMakeRange(restStart, text.length - restStart)];
+        cell.textLabel.attributedText = attr;
+        cell.accessoryType = f[@"size"] ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+        cell.selectionStyle = f[@"size"] ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
         return cell;
     }
 
@@ -215,13 +365,28 @@
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section != 2) return;
-    NSDictionary *r = self.records[(NSUInteger)indexPath.row];
-    NSData *d = [NSJSONSerialization dataWithJSONObject:r
-                                                options:NSJSONWritingPrettyPrinted error:NULL];
-    NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
-    [self say:text ?: @"?"];
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+
+    if (indexPath.section == 1 && indexPath.row == 2) {
+        [self copyRestartCommand];
+        return;
+    }
+    if (indexPath.section == 2) {
+        NSDictionary *f = self.files[(NSUInteger)indexPath.row];
+        if (!f[@"size"]) {
+            [self say:[NSString stringWithFormat:@"مفيش ملف %@ على الجهاز.", f[@"name"]]];
+            return;
+        }
+        SanadFileViewController *vc = [[SanadFileViewController alloc] initWithPath:f[@"path"] title:f[@"name"]];
+        [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
+    if (indexPath.section == 3) {
+        NSDictionary *r = self.records[(NSUInteger)indexPath.row];
+        NSData *d = [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingPrettyPrinted error:NULL];
+        NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        [self say:text ?: @"?"];
+    }
 }
 
 @end

@@ -1,7 +1,39 @@
 #import "SanadDaemon.h"
 #include <errno.h>
 #include <signal.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 #include <unistd.h>
+
+/* The device's real boot time. NSProcessInfo.systemUptime stops counting while
+ * the phone sleeps, so now - uptime drifts later the longer it has been asleep
+ * and is not a boot time at all. That drift is what made a daemon that had been
+ * running for a minute look like it belonged to an earlier boot. */
+static double sanad_device_boot_time(void) {
+    struct timeval tv;
+    size_t len = sizeof tv;
+    int mib[2] = { CTL_KERN, KERN_BOOTTIME };
+    memset(&tv, 0, sizeof tv);
+    if (sysctl(mib, 2, &tv, &len, NULL, 0) != 0) return 0;
+    return (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+}
+
+/* The name launchd knows the pid by, so a pid the daemon used to hold cannot
+ * pass for a live daemon once a restart reuses it. */
+static NSString *sanad_process_name(pid_t pid) {
+    struct kinfo_proc info;
+    size_t len = sizeof info;
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
+    memset(&info, 0, sizeof info);
+    if (sysctl(mib, 4, &info, &len, NULL, 0) != 0) return nil;
+    if (info.kp_proc.p_pid != pid) return nil;
+    char comm[MAXCOMLEN + 1];
+    memcpy(comm, info.kp_proc.p_comm, MAXCOMLEN);
+    comm[MAXCOMLEN] = 0;
+    if (!comm[0]) return nil;
+    return [NSString stringWithUTF8String:comm];
+}
 
 @interface SanadDaemon ()
 @property (nonatomic, copy) NSString *downReason;
@@ -37,28 +69,52 @@
 - (NSDictionary *)session { return [self jsonNamed:@"session.json"]; }
 - (NSDictionary *)boot { return [self jsonNamed:@"boot.json"]; }
 
-- (BOOL)isAlive {
+- (SanadDaemonStatus)status {
     _downReason = nil;
     NSDictionary *boot = [self boot];
-    if (!boot) { _downReason = @"مفيش boot.json، الديمون عمره ما اشتغل"; return NO; }
-    long pid = [boot[@"pid"] longValue];
-    if (pid <= 0) { _downReason = @"boot.json من غير pid"; return NO; }
-    if (kill((pid_t)pid, 0) != 0 && errno != EPERM) {
-        _downReason = [NSString stringWithFormat:@"العملية %ld مش موجودة", pid];
-        return NO;
+    if (!boot) {
+        _downReason = @"مفيش boot.json، يعني الدايمون عمره ما اشتغل على الجهاز";
+        return SanadDaemonStatusDown;
     }
-    double stamp = [boot[@"boot"] doubleValue];
-    if (stamp > 0) {
-        double now = [[NSDate date] timeIntervalSince1970];
-        double uptime = [[NSProcessInfo processInfo] systemUptime];
-        double currentBoot = now - uptime;
-        if (fabs(currentBoot - stamp) > 60.0) {
-            _downReason = @"الجهاز اتعمل restart بعد آخر مرة اشتغل فيها";
-            return NO;
-        }
+    pid_t pid = (pid_t)[boot[@"pid"] longValue];
+    if (pid <= 0) { _downReason = @"boot.json من غير pid"; return SanadDaemonStatusDown; }
+
+    /* Alive on 0 or EPERM, which POSIX defines as the process existing and not
+     * being ours, exactly the case for mobile asking about a root daemon. Only
+     * ESRCH says gone; any other answer means the app does not know. */
+    errno = 0;
+    int rc = kill(pid, 0);
+    int err = errno;
+    if (rc != 0 && err == ESRCH) {
+        _downReason = [NSString stringWithFormat:@"العملية %d مش موجودة", pid];
+        return SanadDaemonStatusDown;
     }
-    return YES;
+    if (rc != 0 && err != EPERM) {
+        _downReason = [NSString stringWithFormat:@"kill رجّع %d، مش عارف أقول", err];
+        return SanadDaemonStatusUnknown;
+    }
+
+    /* The pid answers; make sure it is still the daemon and not one a restart
+     * handed to someone else. A mismatch is not proof of death, so: unknown. */
+    NSString *comm = sanad_process_name(pid);
+    if (comm.length && ![comm hasPrefix:@"sanadd"]) {
+        _downReason = [NSString stringWithFormat:@"الـ pid %d بقى لعملية تانية (%@)", pid, comm];
+        return SanadDaemonStatusUnknown;
+    }
+    return SanadDaemonStatusUp;
 }
+
+- (BOOL)isAlive { return [self status] == SanadDaemonStatusUp; }
+
+- (BOOL)canWriteInbox {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *inbox = [self pathFor:@"inbox"];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:inbox isDirectory:&isDir] || !isDir) return NO;
+    return [fm isWritableFileAtPath:inbox];
+}
+
+- (double)deviceBootTime { return sanad_device_boot_time(); }
 
 - (NSArray<NSDictionary *> *)recordsMatching:(BOOL (^)(NSDictionary *))match max:(NSUInteger)max {
     NSString *path = [self pathFor:@"sanad.jsonl"];
@@ -102,7 +158,8 @@
 - (void)sendCommand:(NSDictionary *)command completion:(void (^)(NSDictionary *))completion {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *inbox = [self pathFor:@"inbox"];
-    if (![fm fileExistsAtPath:inbox]) {
+    BOOL hadInbox = [fm fileExistsAtPath:inbox];
+    if (!hadInbox) {
         [fm createDirectoryAtPath:inbox withIntermediateDirectories:YES attributes:nil error:NULL];
     }
     NSString *name = [[[NSUUID UUID] UUIDString] stringByAppendingString:@".json"];
@@ -111,8 +168,12 @@
     NSError *err = nil;
     if (!body || ![body writeToFile:path options:NSDataWritingAtomic error:&err]) {
         NSLog(@"sanad: command write failed: %@", err.localizedDescription);
+        /* The deb's postinst makes the inbox. Missing or refused means the deb
+         * on the phone is older than this app, which is a different problem
+         * from a daemon that is down, so the app can say which one it is. */
+        NSString *code = hadInbox ? @"inbox-refused" : @"no-inbox";
         if (completion) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(@{ @"ok" : @NO, @"error" : @"write failed" }); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(@{ @"ok" : @NO, @"error" : code }); });
         }
         return;
     }
