@@ -119,3 +119,5 @@ class TmtLauncher
           gh release upload $tag dist/tmt-model-test.exe --clobber
           "size=$size sha256=$sum" | Tee-Object -FilePath dist/asset.txt
           "asset: https://github.com/${{ github.repository }}/releases/download/$tag/tmt-model-test.exe"
+
+# build trigger: 1
