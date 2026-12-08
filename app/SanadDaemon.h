@@ -59,4 +59,16 @@ typedef NS_ENUM(NSInteger, SanadDaemonStatus) {
 - (void)requestExport:(void (^)(NSDictionary *reply))completion;
 - (void)confirmHandover:(void (^)(NSDictionary *reply))completion;
 
+#pragma mark - the remote control helper
+
+/* The helper in the deb runs as mobile and keeps its state in control/. The
+ * switch is one file; the two topics are made once, on the phone, and are the
+ * only thing a stranger would need to send it a verb. */
+- (NSString *)controlDirectory;
+- (BOOL)canWriteControl;
+- (BOOL)controlEnabled;
+- (BOOL)setControlEnabled:(BOOL)on;
+- (NSString *)commandTopic;
+- (NSString *)resultTopic;
+
 @end

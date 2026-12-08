@@ -13,7 +13,7 @@
 
 /* The daemon version this app was built against; a different one in boot.json
  * means the deb on the phone is not the one that pairs with this build. */
-static NSString *const kExpectedDaemonVersion = @"0.2.1";
+static NSString *const kExpectedDaemonVersion = @"0.2.2";
 
 /* One line a root shell can take as-is. The plist is the stable copy the
  * postinst leaves behind, so it does not care what the jbroot name is now. */
@@ -37,6 +37,10 @@ static NSArray *DaemonFiles(void) {
 @property (nonatomic, copy) NSString *lastBundle;
 @property (nonatomic) SanadDaemonStatus status;
 @property (nonatomic) BOOL canWrite;
+@property (nonatomic, strong) UISwitch *remote;
+@property (nonatomic) BOOL canControl;
+@property (nonatomic, copy) NSString *cmdTopic;
+@property (nonatomic, copy) NSString *resTopic;
 @end
 
 @implementation SanadDiagnosticsViewController
@@ -70,6 +74,9 @@ static NSArray *DaemonFiles(void) {
 
     _errorsOnly = [UISwitch new];
     [_errorsOnly addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged];
+
+    _remote = [UISwitch new];
+    [_remote addTarget:self action:@selector(remoteChanged) forControlEvents:UIControlEventValueChanged];
 
     self.navigationItem.rightBarButtonItems = @[
         [[UIBarButtonItem alloc] initWithTitle:@"تصدير" style:UIBarButtonItemStylePlain
@@ -130,6 +137,13 @@ static NSArray *DaemonFiles(void) {
     }
     self.headerLabel.text = head;
     self.headerLabel.textColor = self.status == SanadDaemonStatusUp ? SANAD_TEXT : SANAD_WARN;
+
+    /* the remote section needs the 0.2.2 deb: control/ owned by mobile */
+    self.canControl = [d canWriteControl];
+    self.cmdTopic = self.canControl ? [d commandTopic] : nil;
+    self.resTopic = self.canControl ? [d resultTopic] : nil;
+    self.remote.on = self.canControl ? [d controlEnabled] : NO;
+    self.remote.enabled = self.canControl;
 
     /* every write control depends on the inbox the 0.2.1 deb makes */
     self.levels.enabled = self.canWrite;
@@ -207,6 +221,25 @@ static NSArray *DaemonFiles(void) {
     }];
 }
 
+- (void)remoteChanged {
+    BOOL want = self.remote.isOn;
+    BOOL ok = [[SanadDaemon shared] setControlEnabled:want];
+    if (!ok) {
+        self.remote.on = !want;
+        [self say:@"مقدرتش أكتب المفتاح. جرّب تاني، ولو فضل كده ابعتلي سجل التشخيص."];
+        return;
+    }
+    [self refresh];
+    [self say:want ? @"التحكم شغال. التليفون بقى سامع على موضوع الأوامر، وهيظهر في سجل التحكم أول سطر لما يتوصل."
+                   : @"التحكم مقفول. مفيش حاجة بتتسمع دلوقتي، والسجل بيسجل آخر سطر."];
+}
+
+- (void)copyTopic:(NSString *)topic label:(NSString *)label {
+    if (!topic.length) { [self say:@"الموضوع لسه ماتولدش."]; return; }
+    [UIPasteboard generalPasteboard].string = topic;
+    [self say:[NSString stringWithFormat:@"%@ على الكليبورد.", label]];
+}
+
 - (void)copyRestartCommand {
     [UIPasteboard generalPasteboard].string = kRestartCommand;
     [self say:@"الأمر على الكليبورد. الزقه في تيرمنال كـ root بعد ما تفتح الجيلبريك."];
@@ -262,25 +295,35 @@ static NSArray *DaemonFiles(void) {
 
 #pragma mark - table
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 1) return self.status == SanadDaemonStatusUp ? 2 : 3;
-    if (section == 2) return (NSInteger)self.files.count;
+    if (section == 1) return 4;
+    if (section == 2) return self.status == SanadDaemonStatusUp ? 2 : 3;
+    if (section == 3) return (NSInteger)self.files.count;
     return (NSInteger)self.records.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 2) return @"ملفات الدايمون — دوس على أي ملف";
-    if (section == 3) return [NSString stringWithFormat:@"آخر %lu سطر", (unsigned long)self.records.count];
+    if (section == 1) return @"التحكم عن بعد";
+    if (section == 3) return @"ملفات الدايمون — دوس على أي ملف";
+    if (section == 4) return [NSString stringWithFormat:@"آخر %lu سطر", (unsigned long)self.records.count];
     return nil;
 }
 
 /* A disabled control with a reason, not a tap that does nothing. */
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section != 1 || self.canWrite) return nil;
-    return @"الأوامر مقفولة: مفيش inbox على الجهاز، يعني الـ deb اللي متثبت 0.2.0. نزّل 0.2.1 عشان مستوى السجل والتصدير والتسليم يشتغلوا.";
+    if (section == 1) {
+        if (!self.canControl) {
+            return @"التحكم مقفول: الـ deb اللي على الجهاز أقدم من 0.2.2، فمفيش مجلد control. نزّل 0.2.2 الأول.";
+        }
+        return @"لما تشغله، التليفون بيفضل سامع على موضوع الأوامر. اللي يعرف الموضوعين يقدر يسأل عن حالة التطبيقات المفتوحة، ويفتح تطبيق واحد من اللستة المسموحة. مفيش حاجة تانية، ومفيش حاجة بتتنفذ من غيرك. النتايج بترجع على الموضوع التاني زي ما هي من غير تشفير، فمتبعتش الموضوعين لحد مش واثق فيه.";
+    }
+    if (section == 2 && !self.canWrite) {
+        return @"الأوامر مقفولة: مفيش inbox على الجهاز، يعني الـ deb اللي متثبت 0.2.0. نزّل 0.2.1 عشان مستوى السجل والتصدير والتسليم يشتغلوا.";
+    }
+    return nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -302,6 +345,46 @@ static NSArray *DaemonFiles(void) {
     }
 
     if (indexPath.section == 1) {
+        if (indexPath.row == 0) {
+            cell.textLabel.text = self.remote.on ? @"التحكم عن بعد شغال" : @"التحكم عن بعد مقفول";
+            cell.textLabel.font = [UIFont systemFontOfSize:15];
+            cell.textLabel.textColor = SANAD_TEXT;
+            self.remote.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell.contentView addSubview:self.remote];
+            [NSLayoutConstraint activateConstraints:@[
+                [self.remote.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+                [self.remote.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            ]];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+        if (indexPath.row == 3) {
+            cell.textLabel.text = @"انسخ الموضوعين — ابعتهم لإنستنكت مرة واحدة";
+            cell.textLabel.font = [UIFont systemFontOfSize:15];
+            cell.textLabel.textColor = SANAD_ACCENT;
+            return cell;
+        }
+        BOOL cmd = indexPath.row == 1;
+        NSString *topic = cmd ? self.cmdTopic : self.resTopic;
+        NSString *title = cmd ? @"موضوع الأوامر" : @"موضوع النتايج";
+        NSString *text = topic.length ? [NSString stringWithFormat:@"%@\n%@\nدوس للنسخ", title, topic]
+                                      : [NSString stringWithFormat:@"%@\nلسه ماتولدش", title];
+        NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:text];
+        [attr addAttributes:@{NSFontAttributeName : [UIFont systemFontOfSize:13],
+                              NSForegroundColorAttributeName : SANAD_MUTED}
+                      range:NSMakeRange(0, title.length)];
+        if (topic.length) {
+            [attr addAttributes:@{NSFontAttributeName : [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightSemibold],
+                                  NSForegroundColorAttributeName : SANAD_TEXT}
+                          range:NSMakeRange(title.length + 1, topic.length)];
+        }
+        cell.textLabel.attributedText = attr;
+        cell.textLabel.numberOfLines = 0;
+        cell.selectionStyle = topic.length ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+
+    if (indexPath.section == 2) {
         if (indexPath.row == 0) {
             self.levels.translatesAutoresizingMaskIntoConstraints = NO;
             [cell.contentView addSubview:self.levels];
@@ -332,7 +415,7 @@ static NSArray *DaemonFiles(void) {
         return cell;
     }
 
-    if (indexPath.section == 2) {
+    if (indexPath.section == 3) {
         NSDictionary *f = self.files[(NSUInteger)indexPath.row];
         NSDateFormatter *df = [NSDateFormatter new];
         df.dateFormat = @"dd/MM HH:mm";
@@ -374,11 +457,23 @@ static NSArray *DaemonFiles(void) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
-    if (indexPath.section == 1 && indexPath.row == 2) {
+    if (indexPath.section == 1) {
+        if (indexPath.row == 1) { [self copyTopic:self.cmdTopic label:@"موضوع الأوامر"]; return; }
+        if (indexPath.row == 2) { [self copyTopic:self.resTopic label:@"موضوع النتايج"]; return; }
+        if (indexPath.row == 3) {
+            if (!self.cmdTopic.length || !self.resTopic.length) { [self say:@"الموضوعين لسه ماتولدوش."]; return; }
+            [UIPasteboard generalPasteboard].string =
+                [NSString stringWithFormat:@"موضوع الأوامر: %@\nموضوع النتايج: %@", self.cmdTopic, self.resTopic];
+            [self say:@"الموضوعين على الكليبورد، ابعتهم لإنستنكت مرة واحدة. اللي يعرفهم يقدر يطلب الحالة ويفتح تطبيق من اللستة، ومش أكتر."];
+            return;
+        }
+        return;
+    }
+    if (indexPath.section == 2 && indexPath.row == 2) {
         [self copyRestartCommand];
         return;
     }
-    if (indexPath.section == 2) {
+    if (indexPath.section == 3) {
         NSDictionary *f = self.files[(NSUInteger)indexPath.row];
         if (!f[@"size"]) {
             [self say:[NSString stringWithFormat:@"مفيش ملف %@ على الجهاز.", f[@"name"]]];
@@ -388,7 +483,7 @@ static NSArray *DaemonFiles(void) {
         [self.navigationController pushViewController:vc animated:YES];
         return;
     }
-    if (indexPath.section == 3) {
+    if (indexPath.section == 4) {
         NSDictionary *r = self.records[(NSUInteger)indexPath.row];
         NSData *d = [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingPrettyPrinted error:NULL];
         NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];

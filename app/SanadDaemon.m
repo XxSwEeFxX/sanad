@@ -1,5 +1,6 @@
 #import "SanadDaemon.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -113,6 +114,77 @@ static NSString *sanad_process_name(pid_t pid) {
     if (![fm fileExistsAtPath:inbox isDirectory:&isDir] || !isDir) return NO;
     return [fm isWritableFileAtPath:inbox];
 }
+
+#pragma mark - the remote control helper
+
+- (NSString *)controlDirectory {
+    return [self.directory stringByAppendingPathComponent:@"control"];
+}
+
+/* YES only when the 0.2.2 deb made control/ and mobile can write to it. Every
+ * control in the remote section hangs off this. */
+- (BOOL)canWriteControl {
+    NSString *path = [self controlDirectory];
+    BOOL isDir = NO;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:path isDirectory:&isDir] || !isDir) return NO;
+    return [fm isWritableFileAtPath:path];
+}
+
+- (BOOL)controlEnabled {
+    NSString *text = [NSString stringWithContentsOfFile:
+                      [[self controlDirectory] stringByAppendingPathComponent:@"enabled"]
+                                               encoding:NSUTF8StringEncoding error:NULL];
+    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [text isEqualToString:@"1"];
+}
+
+- (BOOL)setControlEnabled:(BOOL)on {
+    if (![self canWriteControl]) return NO;
+    NSString *path = [[self controlDirectory] stringByAppendingPathComponent:@"enabled"];
+    NSError *err = nil;
+    NSString *text = on ? @"1\n" : @"0\n";
+    if (![text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
+        NSLog(@"sanad: could not write the control switch: %@", err);
+        return NO;
+    }
+    [[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions : @(0600) }
+                                     ofItemAtPath:path error:NULL];
+    return YES;
+}
+
+/* 32 characters from a cryptographic source. The topic name is the capability,
+ * so this is the only thing standing in front of the two verbs and it must not
+ * be guessable or reused. */
+static NSString *sanad_random_topic(void) {
+    static const char *alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+    unsigned char buf[32];
+    arc4random_buf(buf, sizeof buf);
+    NSMutableString *s = [NSMutableString stringWithCapacity:sizeof buf];
+    for (size_t i = 0; i < sizeof buf; i++) [s appendFormat:@"%c", alphabet[buf[i] % 36]];
+    return s;
+}
+
+- (NSString *)controlTopicNamed:(NSString *)name {
+    NSString *path = [[self controlDirectory] stringByAppendingPathComponent:name];
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (text.length >= 16) return text;
+    if (![self canWriteControl]) return nil;
+    NSString *made = sanad_random_topic();
+    NSError *err = nil;
+    if (![[made stringByAppendingString:@"\n"] writeToFile:path atomically:YES
+                                                 encoding:NSUTF8StringEncoding error:&err]) {
+        NSLog(@"sanad: could not write %@: %@", name, err);
+        return nil;
+    }
+    [[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions : @(0600) }
+                                     ofItemAtPath:path error:NULL];
+    return made;
+}
+
+- (NSString *)commandTopic { return [self controlTopicNamed:@"topic-cmd"]; }
+- (NSString *)resultTopic  { return [self controlTopicNamed:@"topic-res"]; }
 
 - (double)deviceBootTime { return sanad_device_boot_time(); }
 

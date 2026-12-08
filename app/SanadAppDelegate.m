@@ -1,5 +1,6 @@
 #import "SanadAppDelegate.h"
 #import "SanadChatViewController.h"
+#import "SanadDaemon.h"
 #import "SanadDiagnosticsViewController.h"
 #import "SanadTheme.h"
 
@@ -33,6 +34,17 @@
     tabs.tabBar.barStyle = UIBarStyleBlack;
     tabs.tabBar.tintColor = SANAD_ACCENT;
     tabs.tabBar.unselectedItemTintColor = SANAD_MUTED;
+
+    /* First run makes the two topics, so the console has something to show the
+     * first time he opens it rather than a "not made yet" row. The topics are
+     * made on the phone and never leave it on their own. */
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        SanadDaemon *d = [SanadDaemon shared];
+        if ([d canWriteControl]) {
+            [d commandTopic];
+            [d resultTopic];
+        }
+    });
 
     self.window.rootViewController = tabs;
     [self.window makeKeyAndVisible];

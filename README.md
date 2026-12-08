@@ -13,6 +13,7 @@ This repository holds سند's own packages. The first one is the daemon proof.
 - `tests/` host tests for the logger: rotation, redaction, bundle, handover, cleanup.
 - `docs/debug-console-spec.md` the log contract and the panel spec the tweak will read.
 - `docs/steps-1-2-spec.md` the phrase table and banner spec for the next slice.
+- `docs/sanad-remote-control.md` the remote control helper: the switch, the two topics, the two verbs, and the plaintext results.
 - `build.sh` the cross build: clang on Linux, iPhoneOS SDK, ld64.lld, ldid for the ad-hoc signature.
 
 ## What the daemon does

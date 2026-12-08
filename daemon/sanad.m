@@ -121,6 +121,34 @@ static NSDictionary<NSString *, id> *installed_apps(void) {
     return apps;
 }
 
+/* The one action the remote helper may ask for, and only these bundle ids.
+ * The helper checks the same list, so a mistake in either place is caught. */
+static BOOL app_allowed(NSString *bid) {
+    return [bid isEqualToString:@"net.whatsapp.WhatsApp"];
+}
+
+/* Launch through LaunchServices, which a platform-application daemon may use,
+ * and fall back to SpringBoardServices if it refuses. */
+static BOOL launch_app(NSString *bid) {
+    Class ws = NSClassFromString(@"LSApplicationWorkspace");
+    if (ws) {
+        id w = ((id_call)objc_msgSend)(ws, @selector(defaultWorkspace));
+        if ([w respondsToSelector:@selector(openApplicationWithBundleID:)]) {
+            BOOL ok = ((BOOL (*)(id, SEL, id))objc_msgSend)(w, @selector(openApplicationWithBundleID:), bid);
+            if (ok) return YES;
+        }
+    }
+    static int (*sbs_launch)(CFStringRef, Boolean) = NULL;
+    static BOOL tried = NO;
+    if (!tried) {
+        tried = YES;
+        void *h = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+        if (h) sbs_launch = dlsym(h, "SBSLaunchApplicationWithIdentifier");
+    }
+    if (sbs_launch) return sbs_launch((__bridge CFStringRef)bid, false) == 0;
+    return NO;
+}
+
 static NSString *frontmost_from_backboard(NSDictionary *apps, NSString **route) {
     Class mon = NSClassFromString(@"BKSApplicationStateMonitor");
     if (!mon) { if (route) *route = @"none"; return nil; }
@@ -394,8 +422,19 @@ static void handle_command_file(NSString *path, NSString *name) {
             if (ok) answer_command(name, @{ @"ok" : @YES, @"result" : @{ @"cleared" : @YES } });
             else answer_command(name, @{ @"ok" : @NO, @"error" : @"handover not verified" });
         } else if ([c isEqualToString:@"open_app"]) {
-            /* reserved by the contract: the app opens by URL scheme in v1 */
-            answer_command(name, @{ @"ok" : @NO, @"error" : @"reserved" });
+            NSString *bid = cmd[@"bundle_id"];
+            if (![bid isKindOfClass:[NSString class]] || !bid.length) {
+                answer_command(name, @{ @"ok" : @NO, @"error" : @"no bundle_id" });
+            } else if (!app_allowed(bid)) {
+                answer_command(name, @{ @"ok" : @NO, @"error" : @"not-allowed" });
+                SLOG(SANAD_LEVEL_WARNING, "inbox.open", @"open_app refused for %s", bid.UTF8String);
+            } else if (launch_app(bid)) {
+                answer_command(name, @{ @"ok" : @YES, @"result" : @{ @"bundle_id" : bid } });
+                SLOG(SANAD_LEVEL_INFO, "inbox.open", @"open_app %s", bid.UTF8String);
+            } else {
+                answer_command(name, @{ @"ok" : @NO, @"error" : @"launch failed" });
+                SLOG(SANAD_LEVEL_ERROR, "inbox.open", @"open_app failed for %s", bid.UTF8String);
+            }
         } else {
             answer_command(name, @{ @"ok" : @NO, @"error" : @"unknown" });
             SLOG(SANAD_LEVEL_INFO, "inbox.command", @"unknown command: %s", c.UTF8String ?: "");

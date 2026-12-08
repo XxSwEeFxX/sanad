@@ -31,16 +31,27 @@ cp "$OUT/sanadd" "$OUT/sign/sanadd"
 # entitlements flag takes no space.
 (cd /tmp && "$LDID" -S"$ROOT/daemon/entitlements.plist" "$OUT/sign/sanadd")
 
+# the remote control helper runs as mobile and is the only part that uses the
+# network; it needs no entitlements at all
+$CC -target arm64-apple-ios16.3 -isysroot "$SDK" -fobjc-arc -O2 -Wall -fuse-ld=lld \
+  -o "$OUT/sanadctl" "$ROOT/daemon/sanadctl.m" \
+  -framework Foundation -framework CoreFoundation
+cp "$OUT/sanadctl" "$OUT/sign/sanadctl"
+(cd /tmp && "$LDID" -S"$ROOT/daemon/empty-entitlements.plist" "$OUT/sign/sanadctl")
+cp "$OUT/sign/sanadctl" "$OUT/pkg/usr/libexec/sanad/sanadctl"
+
 cp "$OUT/sign/sanadd" "$OUT/pkg/usr/libexec/sanad/sanadd"
 cp "$ROOT/tools/diag" "$OUT/pkg/usr/libexec/sanad/diag"
 cp "$ROOT/launchd/com.abdullah.sanad.daemon.plist" "$OUT/pkg/basebin/LaunchDaemons/"
+cp "$ROOT/launchd/com.abdullah.sanad.control.plist" "$OUT/pkg/basebin/LaunchDaemons/"
 sed "s/^Version: .*/Version: $VERSION/" "$ROOT/debian/control" > "$OUT/pkg/DEBIAN/control"
 sed "s/^VERSION=.*/VERSION=$VERSION/" "$ROOT/debian/postinst" > "$OUT/pkg/DEBIAN/postinst"
 cp "$ROOT/debian/postrm" "$OUT/pkg/DEBIAN/"
 
-chmod 755 "$OUT/pkg/usr/libexec/sanad/sanadd" "$OUT/pkg/usr/libexec/sanad/diag"
+chmod 755 "$OUT/pkg/usr/libexec/sanad/sanadd" "$OUT/pkg/usr/libexec/sanad/diag" "$OUT/pkg/usr/libexec/sanad/sanadctl"
 chmod 755 "$OUT/pkg/DEBIAN/postinst" "$OUT/pkg/DEBIAN/postrm"
-chmod 644 "$OUT/pkg/basebin/LaunchDaemons/com.abdullah.sanad.daemon.plist"
+chmod 644 "$OUT/pkg/basebin/LaunchDaemons/com.abdullah.sanad.daemon.plist" \
+         "$OUT/pkg/basebin/LaunchDaemons/com.abdullah.sanad.control.plist"
 chmod 644 "$OUT/pkg/DEBIAN/control"
 
 mkdir -p "$ROOT/pool/com.abdullah.sanad"
