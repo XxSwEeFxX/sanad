@@ -1,0 +1,60 @@
+#!/bin/sh
+# sanad postinst. Never fails the install; everything is logged.
+set +e
+VERSION=0.1.0
+DIR=/var/mobile/sanad
+mkdir -p "$DIR" 2>/dev/null
+if ( : >>"$DIR/install.log" ) 2>/dev/null; then exec >>"$DIR/install.log" 2>&1; fi
+echo "=================================================="
+echo "sanad $VERSION postinst $(date)"
+echo "uid=$(id 2>&1)"
+echo "uname=$(uname -a 2>&1)"
+
+JB=""
+if command -v jbroot >/dev/null 2>&1; then JB="$(jbroot / 2>/dev/null)"; fi
+if [ -z "$JB" ]; then
+    for d in /private/var/containers/Bundle/Application/.jbroot-* /var/mobile/Containers/Shared/AppGroup/.jbroot-* /private/var/mobile/Containers/Shared/AppGroup/.jbroot-*; do
+        if [ -x "$d/usr/libexec/sanad/sanadd" ]; then JB="$d"; break; fi
+    done
+fi
+echo "jbroot=$JB"
+
+BIN="$JB/usr/libexec/sanad/sanadd"
+PLIST="$JB/basebin/LaunchDaemons/com.abdullah.sanad.daemon.plist"
+DIAG="$JB/usr/libexec/sanad/diag"
+echo "--- shipped files"
+ls -l "$BIN" "$PLIST" "$DIAG" 2>&1
+
+# a copy at a stable real path, so the launcher still finds the daemon if the
+# jbroot name changes under it
+cp -f "$BIN" "$DIR/sanadd" 2>&1 && chmod 755 "$DIR/sanadd" && chown 0:0 "$DIR/sanadd"
+cp -f "$PLIST" "$DIR/com.abdullah.sanad.daemon.plist" 2>&1
+cp -f "$DIAG" "$DIR/diag" 2>&1 && chmod 755 "$DIR/diag"
+chmod 644 "$PLIST" 2>&1
+chown 0:0 "$PLIST" 2>&1
+ls -l "$DIR" 2>&1
+
+LC="$(command -v launchctl 2>/dev/null)"
+[ -n "$LC" ] || LC=/bin/launchctl
+echo "--- launchctl $LC"
+if [ -f "$PLIST" ]; then
+    "$LC" bootout system/com.abdullah.sanad.daemon 2>&1
+    echo "bootout rc=$?"
+    "$LC" bootstrap system "$PLIST" 2>&1
+    echo "bootstrap rc=$?"
+    "$LC" enable system/com.abdullah.sanad.daemon 2>&1
+    "$LC" kickstart -k system/com.abdullah.sanad.daemon 2>&1
+    echo "kickstart rc=$?"
+    sleep 3
+    "$LC" print system/com.abdullah.sanad.daemon 2>&1 | head -40
+else
+    echo "WARNING: plist not found at $PLIST"
+fi
+echo "--- processes"
+ps aux 2>/dev/null | grep -i sanadd | grep -v grep
+echo "--- boot marker"
+cat "$DIR/boot.json" 2>/dev/null
+echo "--- log"
+tail -n 40 "$DIR/sanad.log" 2>/dev/null
+echo "--- postinst done $(date)"
+exit 0
