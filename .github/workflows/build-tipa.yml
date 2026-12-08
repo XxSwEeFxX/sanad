@@ -1,0 +1,80 @@
+name: build-tipa
+
+# Builds the Sanad app for TrollStore on every change under app/ and attaches
+# the .tipa to one rolling release, so the install link never changes:
+#   https://github.com/XxSwEeFxX/sanad/releases/tag/tipa-latest
+# The deb (daemon) has its own workflow; this one never touches the pool.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'app/**'
+      - '.github/workflows/build-tipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TIPA_TAG: tipa-latest
+  SDK_NAME: iPhoneOS16.5.sdk
+  SDK_ROOT: /tmp/sdks
+
+jobs:
+  tipa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (clang, lld, ldid)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld zip unzip
+          curl -fsSL -o /tmp/ldid \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64
+          chmod +x /tmp/ldid
+          /tmp/ldid -h 2>&1 | head -2 || true
+
+      - name: iPhoneOS SDK cache
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sdks/iPhoneOS16.5.sdk
+          key: theos-sdk-16.5-v1
+
+      - name: iPhoneOS SDK (theos/sdks, sparse)
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$SDK_ROOT"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks /tmp/theos-sdks
+          git -C /tmp/theos-sdks sparse-checkout set "$SDK_NAME"
+          mv "/tmp/theos-sdks/$SDK_NAME" "$SDK_ROOT/"
+
+      - name: Build .tipa
+        env:
+          SDK: /tmp/sdks/iPhoneOS16.5.sdk
+          LDID: /tmp/ldid
+          CC: clang
+        run: ./app/build-tipa.sh
+
+      - name: Check the artifact before publishing it
+        run: |
+          set -e
+          TIP=$(ls dist/Sanad-*.tipa | head -1)
+          echo "artifact: $TIP"
+          unzip -l "$TIP"
+          python3 tools/check_tipa.py "$TIP" --ldid /tmp/ldid
+
+      - name: Publish to the fixed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TIP=$(ls dist/Sanad-*.tipa | head -1)
+          gh release view "$TIPA_TAG" >/dev/null 2>&1 || \
+            gh release create "$TIPA_TAG" --prerelease \
+              --title "Sanad app (.tipa), rolling" \
+              --notes "Rolling build of the Sanad app for TrollStore. The daemon is a separate deb from the same repo."
+          gh release upload "$TIPA_TAG" "$TIP" --clobber
+          gh release view "$TIPA_TAG" --json url,assets

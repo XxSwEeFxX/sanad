@@ -16,7 +16,11 @@
 #import <UserNotifications/UserNotifications.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import <dirent.h>
+#import <limits.h>
 #import <signal.h>
+#import <pwd.h>
+#import <sys/stat.h>
 #import <sys/sysctl.h>
 #import <sys/time.h>
 #import <sys/utsname.h>
@@ -29,6 +33,9 @@
 #define BOOT_PATH SANAD_DIR "/boot.json"
 #define EXPORT_TRIGGER SANAD_DIR "/export-request"
 #define HANDOVER_TRIGGER SANAD_DIR "/handover-ok"
+#define INBOX_DIR SANAD_DIR "/inbox"
+#define OUT_DIR SANAD_DIR "/out"
+#define DONE_DIR SANAD_DIR "/inbox/done"
 #define MEDIA_DIR "/var/mobile/Media/sanad"
 
 typedef id (*id_call)(id, SEL);
@@ -301,22 +308,116 @@ static void mirror_bundle(NSString *bundle) {
              err.localizedDescription ?: @"unknown");
 }
 
-static void do_export(void) {
+static NSString *do_export(void) {
     char path[1024], sha[96];
     int rc = sanad_log_export_bundle(NULL, 0, path, sizeof path, sha, sizeof sha);
     if (rc != 0) {
         SLOG(SANAD_LEVEL_ERROR, "log.export", @"bundle export failed");
-        return;
+        return nil;
     }
     NSString *bundle = @(path);
     SLOG(SANAD_LEVEL_INFO, "log.export", @"bundle ready: %@", bundle);
     mirror_bundle(bundle);
+    return bundle;
 }
 
-static void do_handover(void) {
+static BOOL do_handover(void) {
     int rc = sanad_log_confirm_handover(SANAD_TAIL_KEEP);
-    if (rc == 0) SLOG(SANAD_LEVEL_INFO, "log.handover", @"handover confirmed, log cleared");
-    else SLOG(SANAD_LEVEL_WARNING, "log.handover", @"handover refused, log kept");
+    if (rc == 0) {
+        SLOG(SANAD_LEVEL_INFO, "log.handover", @"handover confirmed, log cleared");
+        return YES;
+    }
+    SLOG(SANAD_LEVEL_WARNING, "log.handover", @"handover refused, log kept");
+    return NO;
+}
+
+/* The app's side of the contract: one JSON command per file in inbox/, one
+ * answer per file in out/, and the command moved into inbox/done/ afterwards.
+ * Same loop iteration as the trigger files, nothing that can block. */
+static void ensure_app_dirs(void) {
+    mkdir(INBOX_DIR, 0755);
+    mkdir(OUT_DIR, 0755);
+    mkdir(DONE_DIR, 0755);
+    /* postinst owns them, but the daemon makes sure on every start */
+    struct passwd *pw = getpwnam("mobile");
+    if (!pw) return;
+    chown(INBOX_DIR, pw->pw_uid, pw->pw_gid);
+    chown(OUT_DIR, pw->pw_uid, pw->pw_gid);
+    chown(DONE_DIR, pw->pw_uid, pw->pw_gid);
+    chmod(INBOX_DIR, 0755);
+    chmod(OUT_DIR, 0755);
+    chmod(DONE_DIR, 0755);
+}
+
+static void answer_command(NSString *name, NSDictionary *payload) {
+    NSString *path = [@OUT_DIR stringByAppendingPathComponent:name];
+    NSData *d = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!d) return;
+    [d writeToFile:path atomically:YES];
+    chmod(path.UTF8String, 0644);
+    chown(path.UTF8String, 501, 501);
+}
+
+static void handle_command_file(NSString *path, NSString *name) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    NSDictionary *cmd = nil;
+    if (data.length) {
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if ([obj isKindOfClass:[NSDictionary class]]) cmd = obj;
+    }
+    if (!cmd) {
+        answer_command(name, @{ @"ok" : @NO, @"error" : @"not json" });
+    } else {
+        NSString *c = cmd[@"cmd"] ?: @"";
+        if ([c isEqualToString:@"ping"]) {
+            answer_command(name, @{ @"ok" : @YES,
+                                    @"result" : @{ @"pong" : @YES,
+                                                   @"ts" : @([[NSDate date] timeIntervalSince1970]),
+                                                   @"session" : [NSString stringWithUTF8String:sanad_log_session()],
+                                                   @"pid" : @(getpid()) } });
+            SLOG(SANAD_LEVEL_INFO, "inbox.ping", @"ping from the app");
+        } else if ([c isEqualToString:@"set_level"]) {
+            NSString *want = cmd[@"level"];
+            int lvl = sanad_log_parse_level(want.UTF8String);
+            sanad_log_set_level(lvl);
+            FILE *f = fopen(SANAD_DIR "/log-level", "w");
+            if (f) { fprintf(f, "%s\n", sanad_log_level_name(lvl)); fclose(f); }
+            answer_command(name, @{ @"ok" : @YES,
+                                    @"result" : @{ @"level" : [NSString stringWithUTF8String:sanad_log_level_name(lvl)] } });
+            SLOG(SANAD_LEVEL_INFO, "inbox.command", @"set_level %s", sanad_log_level_name(lvl));
+        } else if ([c isEqualToString:@"export"]) {
+            NSString *bundle = do_export();
+            if (bundle) answer_command(name, @{ @"ok" : @YES, @"result" : @{ @"bundle" : bundle } });
+            else answer_command(name, @{ @"ok" : @NO, @"error" : @"export failed" });
+        } else if ([c isEqualToString:@"handover"]) {
+            BOOL ok = do_handover();
+            if (ok) answer_command(name, @{ @"ok" : @YES, @"result" : @{ @"cleared" : @YES } });
+            else answer_command(name, @{ @"ok" : @NO, @"error" : @"handover not verified" });
+        } else if ([c isEqualToString:@"open_app"]) {
+            /* reserved by the contract: the app opens by URL scheme in v1 */
+            answer_command(name, @{ @"ok" : @NO, @"error" : @"reserved" });
+        } else {
+            answer_command(name, @{ @"ok" : @NO, @"error" : @"unknown" });
+            SLOG(SANAD_LEVEL_INFO, "inbox.command", @"unknown command: %s", c.UTF8String ?: "");
+        }
+    }
+    NSString *dest = [@DONE_DIR stringByAppendingPathComponent:name];
+    rename(path.UTF8String, dest.UTF8String);
+}
+
+static void service_inbox(void) {
+    ensure_app_dirs();
+    DIR *d = opendir(INBOX_DIR);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        if (!strcmp(e->d_name, "done")) continue;
+        NSString *name = [NSString stringWithUTF8String:e->d_name];
+        NSString *path = [@INBOX_DIR stringByAppendingPathComponent:name];
+        handle_command_file(path, name);
+    }
+    closedir(d);
 }
 
 /* Two files anyone can drop with a file manager: ask for a bundle, and confirm
@@ -332,6 +433,7 @@ static void service_triggers(void) {
         unlink(HANDOVER_TRIGGER);
         do_handover();
     }
+    service_inbox();
 }
 
 // ---- main ------------------------------------------------------------------
@@ -340,6 +442,9 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         [[NSFileManager defaultManager] createDirectoryAtPath:@SANAD_DIR
                                  withIntermediateDirectories:YES attributes:nil error:nil];
+        // the app runs as mobile and drops command files here
+        mkdir(INBOX_DIR, 0777);
+        chmod(INBOX_DIR, 0777);
 
         NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"embedded-none";
         NSString *device = device_string();
@@ -389,8 +494,17 @@ int main(int argc, char **argv) {
                 sanad_log_reload_level();
                 NSDictionary *now = poll_frontmost();
                 if (![now[@"bundleId"] isEqual:last[@"bundleId"]]) {
-                    SLOG(SANAD_LEVEL_INFO, "frontmost.change", @"frontmost %@ -> %@ (route=%@)",
-                         last[@"bundleId"] ?: @"-", now[@"bundleId"] ?: @"-", now[@"route"]);
+                    NSDictionary *from = @{ @"bundleId" : last[@"bundleId"] ?: @"",
+                                            @"name" : last[@"name"] ?: @"" };
+                    NSDictionary *to = @{ @"bundleId" : now[@"bundleId"] ?: @"",
+                                          @"name" : now[@"name"] ?: @"" };
+                    NSDictionary *io = @{ @"from" : from, @"to" : to,
+                                          @"route" : now[@"route"] ?: @"none" };
+                    sanad_log_write(SANAD_LEVEL_INFO, "frontmost", "main", "frontmost.change",
+                                    json_of(io), json_of(now), 0.0, "%s",
+                                    [[NSString stringWithFormat:@"frontmost %@ -> %@ (route=%@)",
+                                      last[@"bundleId"] ?: @"-", now[@"bundleId"] ?: @"-",
+                                      now[@"route"] ?: @"-"] UTF8String]);
                     last = [now mutableCopy];
                     last[@"ts"] = @([[NSDate date] timeIntervalSince1970]);
                     write_json(@STATE_PATH, last);

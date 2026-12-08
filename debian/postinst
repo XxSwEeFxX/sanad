@@ -1,7 +1,7 @@
 #!/bin/sh
 # sanad postinst. Never fails the install; everything is logged.
 set +e
-VERSION=0.2.0
+VERSION=0.2.1
 DIR=/var/mobile/sanad
 mkdir -p "$DIR" 2>/dev/null
 if ( : >>"$DIR/install.log" ) 2>/dev/null; then exec >>"$DIR/install.log" 2>&1; fi
@@ -34,8 +34,13 @@ chmod 644 "$PLIST" 2>&1
 chown 0:0 "$PLIST" 2>&1
 
 # the two files that move a log bundle without a terminal
-mkdir -p "$DIR/exports" "$DIR/logs" 2>/dev/null
+mkdir -p "$DIR/exports" "$DIR/logs" "$DIR/inbox" "$DIR/out" "$DIR/inbox/done" 2>/dev/null
 chmod 755 "$DIR" "$DIR/exports" 2>/dev/null
+# the app talks to the daemon through these two directories, so mobile owns them
+chown mobile:mobile "$DIR/inbox" "$DIR/out" "$DIR/inbox/done" 2>/dev/null
+chmod 755 "$DIR/inbox" "$DIR/out" "$DIR/inbox/done" 2>/dev/null
+# everything the app reads stays world readable
+chmod 644 "$DIR"/*.json "$DIR"/sanad.jsonl "$DIR"/sanad.log 2>/dev/null
 cat >"$DIR/README.txt" 2>/dev/null <<'README'
 سند -- sanad daemon files
 

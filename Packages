@@ -27,3 +27,18 @@ Size: 28660
 MD5sum: 90c3f29800f708bf90d4f3b534ef7faf
 SHA1: a1fd6a719f88a1d1317412999de9a9905fdc1c4f
 SHA256: 97853814cf1a41a2d022e1f49fea6f40f81eb5b893ee28fb2395de4b1b5081d2
+
+Package: com.abdullah.sanad
+Name: Sanad Daemon
+Version: 0.2.1
+Architecture: iphoneos-arm64e
+Description: سند's first proof: a launch daemon that comes up at boot, reports the frontmost app, and posts one local notification.
+Maintainer: Abdullah
+Author: Abdullah
+Section: Tweaks
+Depends: firmware (>= 15.0)
+Filename: pool/com.abdullah.sanad/com.abdullah.sanad_0.2.1_iphoneos-arm64e.deb
+Size: 31244
+MD5sum: 65c1c1c52e85b3dccb7079281ea12ca6
+SHA1: f35f9cde38c0f4a7fe381047338aed7480997bf9
+SHA256: c6c296b4ff08f4172192951a623ad8578c3f2c6bdd9753a819172ea0959b0651

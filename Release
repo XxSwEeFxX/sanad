@@ -6,12 +6,12 @@ Version: 1.0
 Architectures: iphoneos-arm64 iphoneos-arm64e
 Components: main
 Description: Sanad - the assistant layer for the phone
-Date: Tue, 08 Dec 2026 21:14:26 UTC
+Date: Tue, 08 Dec 2026 22:02:35 UTC
 MD5Sum:
- 109777ff6815f64bebd606961e1adfa0             1123 Packages
- 5b26af78a2cfa49fb5d40df9d209a3d0              528 Packages.gz
- e96459818c7ef40bc76774f79117ce3f              617 Packages.bz2
+ eac7cba910edec8edaeb66dc97e6309f             1685 Packages
+ 60cbcfcb7d19fbf189fef5acd83db4a1              632 Packages.gz
+ 68e2d5b560e96b2d69f485cc496fc62f              747 Packages.bz2
 SHA256:
- 2f2be85c63e96ee34f65b2311c36fb2646c2d65bdf03688193603d6f860e68de             1123 Packages
- 23daf3886681d7b4f9d9fbff467b4bcf07c40788b70215dd99680b46937cda77              528 Packages.gz
- 3b809d851af5fab33115ba02e7d8c299312cd47ded765a31e5bae5a59a95b3b5              617 Packages.bz2
+ 31193e3eb4065bc62bdb810d61b9b14ea2668188644aa2505a49d3d6b54acc7b             1685 Packages
+ e1507212d4ce58e7f362902ef8d235c7c455cafeb79ccb865d29b424c18c3d39              632 Packages.gz
+ bed3fb700a81675da9122168a43809eb66ef925f06bdb9b104616e867b82c77b              747 Packages.bz2
