@@ -1,0 +1,49 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: toolchain
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm dpkg-dev python3 git curl xz-utils
+          curl -sL -o /tmp/ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64
+          sudo install -m755 /tmp/ldid /usr/local/bin/ldid
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks /tmp/sdks
+          cd /tmp/sdks && git sparse-checkout set iPhoneOS16.5.sdk
+          ls /tmp/sdks/iPhoneOS16.5.sdk >/dev/null
+
+      - name: build deb
+        run: |
+          set -e
+          SDK=/tmp/sdks/iPhoneOS16.5.sdk ./build.sh
+
+      - name: index
+        run: python3 tools/make_index.py
+
+      - name: publish to gh-pages
+        run: |
+          set -e
+          mkdir -p /tmp/pub
+          cp Packages Packages.gz Packages.bz2 Release CydiaIcon.png index.html .nojekyll /tmp/pub/
+          cp -r pool /tmp/pub/
+          cd /tmp/pub
+          git init -q
+          git checkout -q -b gh-pages
+          git config user.name sanad
+          git config user.email sanad@users.noreply.github.com
+          git add -A
+          git commit -qm "index $(date -u +%FT%TZ)"
+          git push -q --force https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git gh-pages
