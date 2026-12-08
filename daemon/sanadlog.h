@@ -57,6 +57,11 @@ void sanad_log_set_level(int level);
 int  sanad_log_level(void);
 int  sanad_log_parse_level(const char *name);
 const char *sanad_log_level_name(int level);
+/* Writes one record whatever the level filter says. Used for boot.start and for
+ * the level change itself: a record that explains the filter must not be eaten
+ * by the filter. */
+void sanad_log_forced(sanad_level level, const char *module, const char *fn,
+                      const char *op, const char *fmt, ...);
 /* Re-read <dir>/log-level when its mtime changed. Cheap, called from the loop. */
 void sanad_log_reload_level(void);
 

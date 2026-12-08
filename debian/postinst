@@ -1,7 +1,7 @@
 #!/bin/sh
 # sanad postinst. Never fails the install; everything is logged.
 set +e
-VERSION=0.2.4
+VERSION=0.2.5
 DIR=/var/mobile/sanad
 mkdir -p "$DIR" 2>/dev/null
 if ( : >>"$DIR/install.log" ) 2>/dev/null; then exec >>"$DIR/install.log" 2>&1; fi
@@ -103,7 +103,11 @@ load_job() {
     echo "kickstart $label rc=$?"
 }
 load_job com.abdullah.sanad.daemon "$PLIST"
-load_job com.abdullah.sanad.control "$CPLIST"
+# com.abdullah.sanad.control is no longer loaded: the daemon carries the relay
+# itself since 0.2.5. The binary and the plist stay in the package until the
+# next clean-up pass.
+"$LC" bootout system/com.abdullah.sanad.control 2>&1
+echo "control job not loaded by design, rc=$?"
 sleep 3
 "$LC" print system/com.abdullah.sanad.daemon 2>&1 | head -40
 "$LC" print system/com.abdullah.sanad.control 2>&1 | head -20

@@ -272,6 +272,14 @@ static NSString *sanad_random_topic(void) {
 
 - (double)deviceBootTime { return sanad_device_boot_time(); }
 
+- (NSString *)logLevel {
+    NSData *d = [NSData dataWithContentsOfFile:[self pathFor:@"log-level"]];
+    if (!d.length) return nil;
+    NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    s = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return s.length ? s : nil;
+}
+
 - (NSArray<NSDictionary *> *)recordsMatching:(BOOL (^)(NSDictionary *))match max:(NSUInteger)max {
     NSString *path = [self pathFor:@"sanad.jsonl"];
     NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];

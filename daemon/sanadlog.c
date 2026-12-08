@@ -417,6 +417,9 @@ void sanad_log_reload_level(void) {
     int lvl = sanad_log_parse_level(txt);
     free(txt);
     sanad_log_set_level(lvl);
+    /* filtered like any other INFO record: a level change is not urgent enough
+     * to bypass the filter, and an unfiltered record after a clear would rotate
+     * the log again behind the handover's back */
     sanad_log_write(SANAD_LEVEL_INFO, "log", __func__, "log.level", path, NULL, 0.0,
                     "log level set to %s from %s", sanad_log_level_name(lvl), path);
 }
@@ -580,6 +583,24 @@ void sanad_log_write(sanad_level level, const char *module, const char *fn, cons
     if (g_inited && level >= g_min_level) {
         rotate_path(g_jsonl, g_max_bytes, g_keep);
         write_record(level, module, fn, op, input_json, output_json, duration_ms, NULL, NULL, msg);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void sanad_log_forced(sanad_level level, const char *module, const char *fn,
+                      const char *op, const char *fmt, ...) {
+    char msg[PAYLOAD_CAP];
+    va_list ap;
+    msg[0] = 0;
+    if (fmt) {
+        va_start(ap, fmt);
+        vsnprintf(msg, sizeof msg, fmt, ap);
+        va_end(ap);
+    }
+    pthread_mutex_lock(&g_lock);
+    if (g_inited) {
+        rotate_path(g_jsonl, g_max_bytes, g_keep);
+        write_record(level, module, fn, op, NULL, NULL, 0.0, NULL, NULL, msg);
     }
     pthread_mutex_unlock(&g_lock);
 }

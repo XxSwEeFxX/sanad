@@ -46,6 +46,10 @@ typedef NS_ENUM(NSInteger, SanadDaemonStatus) {
  * {bundleId, name, ts, route}, or nil when there is none yet. state.json cannot
  * answer this: while the app is open the app itself is frontmost. */
 - (NSDictionary *)lastFrontNotSelf;
+/* The persisted level the daemon is actually running at, so the console can
+ * show it instead of a chip that only looks right. */
+- (NSString *)logLevel;
+
 /* the newest records of any kind, oldest first. */
 - (NSArray<NSDictionary *> *)recentRecords:(NSUInteger)max;
 

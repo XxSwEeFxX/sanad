@@ -1,6 +1,6 @@
 Package: com.abdullah.sanad
 Name: Sanad Daemon
-Version: 0.2.4
+Version: 0.2.5
 Architecture: iphoneos-arm64e
 Description: سند's first proof: a launch daemon that comes up at boot, reports the frontmost app, and posts one local notification.
 Maintainer: Abdullah

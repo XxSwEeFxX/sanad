@@ -13,7 +13,7 @@
 
 /* The daemon version this app was built against; a different one in boot.json
  * means the deb on the phone is not the one that pairs with this build. */
-static NSString *const kExpectedDaemonVersion = @"0.2.4";
+static NSString *const kExpectedDaemonVersion = @"0.2.5";
 
 /* One line a root shell can take as-is. The plist is the stable copy the
  * postinst leaves behind, so it does not care what the jbroot name is now. */
@@ -23,7 +23,7 @@ static NSString *const kRestartCommand =
 
 static NSArray *DaemonFiles(void) {
     return @[ @"boot.json", @"install.log", @"launchd.err", @"launch.log",
-              @"last-error.json", @"session.json" ];
+              @"last-error.json", @"session.json", @"log-level" ];
 }
 
 @interface SanadDiagnosticsViewController () <UITableViewDataSource, UITableViewDelegate>
@@ -108,6 +108,13 @@ static NSArray *DaemonFiles(void) {
     NSString *pid = boot[@"pid"] ? [NSString stringWithFormat:@"%@", boot[@"pid"]] : @"—";
     self.status = [d status];
     self.canWrite = [d canWriteInbox];
+
+    /* the chip follows the file the daemon actually reads, so the console can
+     * never show DEBUG while the daemon runs at ERROR */
+    NSArray *levelNames = @[ @"DEBUG", @"INFO", @"WARNING", @"ERROR" ];
+    NSString *level = [d logLevel] ?: @"INFO";
+    NSUInteger levelIndex = [levelNames indexOfObject:level];
+    if (levelIndex != NSNotFound) self.levels.selectedSegmentIndex = (NSInteger)levelIndex;
 
     NSMutableString *head = [NSMutableString string];
     [head appendFormat:@"session: %@\nsegment: %@\ndaemon:  %@\napp:     %@ (b%@)\nboot:    pid %@",
@@ -244,22 +251,10 @@ static NSArray *DaemonFiles(void) {
         return;
     }
     [self refresh];
-    if (!want) {
-        [self say:@"التحكم مقفول. مفيش حاجة بتتسمع دلوقتي."];
-        return;
-    }
-    /* The helper's job is a root daemon and only the daemon can register it,
-     * which is what makes the switch work after an install that skipped the
-     * postinst. */
-    [[SanadDaemon shared] controlReload:^(NSDictionary *reply) {
-        BOOL loaded = [reply[@"result"][@"loaded"] boolValue];
-        if (loaded) {
-            [self say:@"التحكم شغال والمساعد اتحمّل. أول سطر في سجل التحكم هيبان تحت بعد ثانية."];
-        } else {
-            [self say:@"المفتاح اتكتب، بس تحميل المساعد فشل. شوف آخر سطر في سجل التحكم تحت، ولو فاضي ابعتلي bundle التشخيص."];
-        }
-        [self refresh];
-    }];
+    /* No second job any more: the daemon itself holds the stream and re-reads
+     * this file every two seconds. */
+    [self say:want ? @"التحكم شغال. الدايمون نفسه بقى سامع على موضوع الأوامر، وأول سطر هيبان في سجل التحكم تحت."
+                   : @"التحكم مقفول. الدايمون بيسيب الموضوع في خلال ثانيتين."];
 }
 
 /* One line, no paths, nothing to get wrong: kickstart restarts the job in
@@ -281,11 +276,13 @@ static NSArray *DaemonFiles(void) {
 
 - (void)exportTapped {
     [[SanadDaemon shared] requestExport:^(NSDictionary *reply) {
-        if (![reply[@"ok"] boolValue]) {
-            [self say:[NSString stringWithFormat:@"التصدير فشل: %@", reply[@"error"] ?: @"؟"]];
+        id result = [reply isKindOfClass:[NSDictionary class]] ? reply[@"result"] : nil;
+        NSString *bundle = [result isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)result)[@"bundle"] : nil;
+        if (![reply[@"ok"] boolValue] || ![bundle isKindOfClass:[NSString class]] || !bundle.length) {
+            [self say:[NSString stringWithFormat:@"التصدير فشل: %@", reply[@"error"] ?: @"مفيش رد من الدايمون"]];
             return;
         }
-        self.lastBundle = reply[@"result"][@"bundle"];
+        self.lastBundle = bundle;
         [self shareBundle];
     }];
 }
@@ -294,6 +291,12 @@ static NSArray *DaemonFiles(void) {
     NSString *path = self.lastBundle;
     if (!path.length || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
         [self say:@"مفيش bundle أشاركه."];
+        return;
+    }
+    /* presenting a sheet on top of something already presented is the crash,
+     * not the export */
+    if (self.presentedViewController) {
+        [self say:@"في حاجة مفتوحة على الشاشة، اقفلها وجرّب تاني."];
         return;
     }
     NSURL *url = [NSURL fileURLWithPath:path];
@@ -311,7 +314,8 @@ static NSArray *DaemonFiles(void) {
 
 - (void)copyTapped {
     [[SanadDaemon shared] requestExport:^(NSDictionary *reply) {
-        NSString *path = reply[@"result"][@"bundle"];
+        id result = [reply isKindOfClass:[NSDictionary class]] ? reply[@"result"] : nil;
+        NSString *path = [result isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)result)[@"bundle"] : nil;
         NSString *text = path.length ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] : nil;
         if (!text.length) { [self say:@"مفيش حاجة أنسخها."]; return; }
         [UIPasteboard generalPasteboard].string = text;
@@ -359,12 +363,8 @@ static NSArray *DaemonFiles(void) {
             }
             return [parts componentsJoinedByString:@"\n\n"];
         }
-        if (self.controlMadeHere) {
-            [parts addObject:@"مجلد control كان ناقص فعملته دلوقتي، لأني بشتغل بنفس المستخدم اللي المساعد بيشتغل بيه."];
-        } else if (![self.control[@"dirExists"] boolValue]) {
-            [parts addObject:@"مجلد control مش موجود ومعايا مش صلاحية أعمله، لأن /var/mobile/sanad ملك root. الدايمون بيعمله بنفسه من 0.2.4 أول ما يشتغل، فحدّث الـ deb وأعد تشغيل الدايمون بالأمر اللي تحت."];
-        } else if (![self.control[@"writable"] boolValue]) {
-            [parts addObject:@"مجلد control موجود بس مش مكتوب ليّا، يعني ملك root. الدايمون بيصلح الملكية بنفسه من 0.2.4، فحدّث الـ deb وأعد تشغيل الدايمون بالأمر اللي تحت."];
+        if (![self.control[@"dirExists"] boolValue] || ![self.control[@"writable"] boolValue]) {
+            [parts addObject:@"مجلد control مش جاهز. الدايمون بيعمله ويظبط ملكيته بنفسه أول ما يشتغل، فحدّث الـ deb وأعد تشغيل الدايمون بالأمر اللي تحت."];
         }
         NSDate *date = self.control[@"logDate"];
         NSString *line = self.control[@"logLine"];

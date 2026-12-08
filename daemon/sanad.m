@@ -32,6 +32,7 @@
 #include <stdlib.h>
 
 #include "sanadlog.h"
+#include "sanadrelay.h"
 
 #define SANAD_DIR "/var/mobile/sanad"
 #define STATE_PATH SANAD_DIR "/state.json"
@@ -134,6 +135,8 @@ static BOOL app_allowed(NSString *bid) {
 
 /* Launch through LaunchServices, which a platform-application daemon may use,
  * and fall back to SpringBoardServices if it refuses. */
+int sanad_relay_open_app(const char *bundle);
+
 static BOOL launch_app(NSString *bid) {
     Class ws = NSClassFromString(@"LSApplicationWorkspace");
     if (ws) {
@@ -152,6 +155,15 @@ static BOOL launch_app(NSString *bid) {
     }
     if (sbs_launch) return sbs_launch((__bridge CFStringRef)bid, false) == 0;
     return NO;
+}
+
+/* The relay calls this from its own queue. Same allow-list, checked here again
+ * so a message that got past the relay still cannot open anything else. */
+int sanad_relay_open_app(const char *bundle) {
+    if (!bundle || !*bundle) return 0;
+    NSString *bid = [NSString stringWithUTF8String:bundle];
+    if (!bid.length || !app_allowed(bid)) return 0;
+    return launch_app(bid) ? 1 : 0;
 }
 
 static NSString *frontmost_from_backboard(NSDictionary *apps, NSString **route) {
@@ -444,15 +456,6 @@ static void ensure_control_dir(void) {
     }
 }
 
-static BOOL control_wanted(void) {
-    FILE *f = fopen(CONTROL_DIR "/enabled", "r");
-    if (!f) return NO;
-    char buf[8] = { 0 };
-    size_t n = fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
-    return n > 0 && buf[0] == '1';
-}
-
 static int run_launchctl(NSArray<NSString *> *args) {
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -628,6 +631,13 @@ int main(int argc, char **argv) {
         cfg.keep = 3;
         cfg.console = 1;
         sanad_log_init(&cfg);
+        /* boot.start comes before the persisted level is applied, and it is
+         * written even when that level would filter it: a log whose own first
+         * line is missing cannot be trusted to say why. */
+        sanad_log_forced(SANAD_LEVEL_INFO, "boot", "main", "boot.start",
+                         "start uid=%d euid=%d version=%s device=%s session=%s",
+                         getuid(), geteuid(), cfg.version, cfg.device,
+                         sanad_log_session());
         sanad_log_reload_level();
 
         signal(SIGTERM, on_term);
@@ -658,10 +668,7 @@ int main(int argc, char **argv) {
         }
         ensure_control_dir();
         copy_plists_for_restart();
-        if (control_wanted()) {
-            SLOG(SANAD_LEVEL_INFO, "control.start", @"switch is on, loading the helper job");
-            control_reload();
-        }
+        sanad_relay_start();
 
         // first look at the frontmost app, so the boot notification can name it
         NSDictionary *first = poll_frontmost();
