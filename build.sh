@@ -36,6 +36,13 @@ cp "$OUT/sanadd" "$OUT/sign/sanadd"
 $CC -target arm64-apple-ios16.3 -isysroot "$SDK" -fobjc-arc -O2 -Wall -fuse-ld=lld \
   -o "$OUT/sanadctl" "$ROOT/daemon/sanadctl.m" \
   -framework Foundation -framework CoreFoundation
+$CC -target arm64-apple-ios16.3 -isysroot "$SDK" -fobjc-arc -O2 -Wall -fuse-ld=lld \
+  -o "$OUT/sanadprobe" "$ROOT/daemon/sanadprobe.m" \
+  -framework Foundation -framework CoreFoundation -framework CoreGraphics
+cp "$OUT/sanadprobe" "$OUT/sign/sanadprobe"
+(cd /tmp && "$LDID" -S"$ROOT/daemon/empty-entitlements.plist" "$OUT/sign/sanadprobe")
+cp "$OUT/sign/sanadprobe" "$OUT/pkg/usr/libexec/sanad/sanadprobe"
+
 cp "$OUT/sanadctl" "$OUT/sign/sanadctl"
 (cd /tmp && "$LDID" -S"$ROOT/daemon/empty-entitlements.plist" "$OUT/sign/sanadctl")
 cp "$OUT/sign/sanadctl" "$OUT/pkg/usr/libexec/sanad/sanadctl"
@@ -48,7 +55,7 @@ sed "s/^Version: .*/Version: $VERSION/" "$ROOT/debian/control" > "$OUT/pkg/DEBIA
 sed "s/^VERSION=.*/VERSION=$VERSION/" "$ROOT/debian/postinst" > "$OUT/pkg/DEBIAN/postinst"
 cp "$ROOT/debian/postrm" "$OUT/pkg/DEBIAN/"
 
-chmod 755 "$OUT/pkg/usr/libexec/sanad/sanadd" "$OUT/pkg/usr/libexec/sanad/diag" "$OUT/pkg/usr/libexec/sanad/sanadctl"
+chmod 755 "$OUT/pkg/usr/libexec/sanad/sanadd" "$OUT/pkg/usr/libexec/sanad/diag" "$OUT/pkg/usr/libexec/sanad/sanadctl" "$OUT/pkg/usr/libexec/sanad/sanadprobe"
 chmod 755 "$OUT/pkg/DEBIAN/postinst" "$OUT/pkg/DEBIAN/postrm"
 chmod 644 "$OUT/pkg/basebin/LaunchDaemons/com.abdullah.sanad.daemon.plist" \
          "$OUT/pkg/basebin/LaunchDaemons/com.abdullah.sanad.control.plist"
