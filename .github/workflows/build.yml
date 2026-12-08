@@ -62,7 +62,10 @@ jobs:
           DEB_TAG: deb-latest
         run: |
           set -e
-          DEB=$(ls pool/com.abdullah.sanad/*.deb | sort -V | tail -1)
+          # name it from the version this run built: sort -V puts 0.2.1 after
+          # 0.2.1.ci.<run>, so picking the last file picked the wrong one
+          ARCH=$(awk '/^Architecture:/{print $2}' debian/control)
+          DEB="pool/com.abdullah.sanad/com.abdullah.sanad_${SANAD_VERSION}_${ARCH}.deb"
           test -f "$DEB"
           sha256sum "$DEB"
           # the same bytes under a name that never moves, so a link handed out
