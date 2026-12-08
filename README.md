@@ -55,3 +55,4 @@ Needs clang with the iPhoneOS SDK, `ld64.lld`, and `ldid`. Paths are at the top 
 
 Install the deb, then `/var/mobile/sanad/diag` prints the job, the boot marker,
 the session, the state and the log tail.
+- `docs/sanadprobe.md` -- the one-shot probe binary in deb 0.2.7 and how to read its output
