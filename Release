@@ -8,10 +8,10 @@ Components: main
 Description: Sanad - the assistant layer for the phone
 Date: Tue, 08 Dec 2026 21:14:26 UTC
 MD5Sum:
- 40c00625b1b2f972f444af621329035a             1124 Packages
- 7e787c43340130744bb6125a950a1d7d              527 Packages.gz
- 578455a8b367f308f7c135049cef23cf              622 Packages.bz2
+ 109777ff6815f64bebd606961e1adfa0             1123 Packages
+ 5b26af78a2cfa49fb5d40df9d209a3d0              528 Packages.gz
+ e96459818c7ef40bc76774f79117ce3f              617 Packages.bz2
 SHA256:
- 27c82b60b8eb0918ee5b3f8177df1c6576c249ba1abff723a53cc17db0c493ee             1124 Packages
- 6fddd292bb1be9c6439ca00af5586db23084092231656d4aacfc55757d5cda9c              527 Packages.gz
- ba3387a4470b3538daf787db3a3d647bcd7a5500d769ffbd5c13404fe9c8f892              622 Packages.bz2
+ 2f2be85c63e96ee34f65b2311c36fb2646c2d65bdf03688193603d6f860e68de             1123 Packages
+ 23daf3886681d7b4f9d9fbff467b4bcf07c40788b70215dd99680b46937cda77              528 Packages.gz
+ 3b809d851af5fab33115ba02e7d8c299312cd47ded765a31e5bae5a59a95b3b5              617 Packages.bz2

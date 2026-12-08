@@ -33,11 +33,43 @@ def main():
     if not debs:
         sys.exit("no .deb under pool/")
 
-    out = subprocess.run(["dpkg-scanpackages", "--multiversion", "pool"],
-                         cwd=ROOT, capture_output=True, text=True)
-    if out.returncode != 0:
-        sys.exit("dpkg-scanpackages failed: " + out.stderr.strip())
-    packages = out.stdout
+    # Stanzas are built here, one per deb, instead of leaning on
+    # dpkg-scanpackages: that tool's handling of several versions of the same
+    # package differs between dpkg builds, and the rollback copy has to stay in
+    # the index whatever the runner ships. dpkg-deb only reads the control file.
+    def md5(path):
+        h = hashlib.md5()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def sha1(path):
+        h = hashlib.sha1()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def stanza(rel):
+        ctl = subprocess.run(["dpkg-deb", "-f", rel], cwd=ROOT,
+                             capture_output=True, text=True, check=True).stdout
+        path = os.path.join(ROOT, rel)
+        lines = [ctl.rstrip("\n")]
+        lines.append("Filename: %s" % rel)
+        lines.append("Size: %d" % os.path.getsize(path))
+        lines.append("MD5sum: %s" % md5(path))
+        lines.append("SHA1: %s" % sha1(path))
+        lines.append("SHA256: %s" % sha256(path))
+        return "\n".join(lines) + "\n"
+
+    def version_key(rel):
+        name = os.path.basename(rel)[:-4]
+        pkg, _, ver = name.rpartition("_")
+        pkg = pkg.rpartition("_")[0] or pkg
+        return (pkg, [int(p) if p.isdigit() else p for p in ver.replace("-", ".").split(".")])
+
+    packages = "\n".join(stanza(rel) for rel in sorted(debs, key=version_key))
 
     pkgs_path = os.path.join(ROOT, "Packages")
     with open(pkgs_path, "w", encoding="utf-8") as f:
