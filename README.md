@@ -16,6 +16,7 @@ This repository holds سند's own packages. The first one is the daemon proof.
 - `docs/sanad-remote-control.md` the remote control relay inside the daemon: the switch, the two topics, the two verbs, the plaintext results, and the first verified round trip on the phone.
 - `docs/sanad-verbs-v2-proposal.md` the proposed next verb list, and what stays out of it.
 - `docs/sanadprobe.md` -- the one-shot probe binary in deb 0.2.7 and how to read its output
+- `docs/parked.md` -- where Sanad stopped on 2026-12-09 and the next step when it is picked up
 - `build.sh` the cross build: clang on Linux, iPhoneOS SDK, ld64.lld, ldid for the ad-hoc signature.
 
 ## What the daemon does
