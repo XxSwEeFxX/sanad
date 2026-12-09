@@ -1,0 +1,17 @@
+Origin: Sanad
+Label: Sanad
+Suite: stable
+Codename: ios
+Version: 1.0
+Architectures: iphoneos-arm64 iphoneos-arm64e
+Components: main
+Description: Sanad - the assistant layer for the phone
+Date: Wed, 09 Dec 2026 04:21:34 UTC
+MD5Sum:
+ 5341ac78003e6157fe383e81470241cc              573 Packages
+ fce02d2fbebdecfa426b2ebd2b07c0e8              416 Packages.gz
+ 13a1a863b1b5303639f23327aee9f0a5              441 Packages.bz2
+SHA256:
+ 0a1547c4d7be46c2220ecb99a017f0a70af38d407aa2871d7f683bcea44b371b              573 Packages
+ 39f615d052779dbf70b72d227cdabf051e6b630b3cd5a37900153ec2157595cb              416 Packages.gz
+ ff37dbc88df258daafb4a12194340c3e448c2f1432308956480018d999c8b8c4              441 Packages.bz2
