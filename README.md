@@ -15,6 +15,7 @@ This repository holds سند's own packages. The first one is the daemon proof.
 - `docs/steps-1-2-spec.md` the phrase table and banner spec for the next slice.
 - `docs/sanad-remote-control.md` the remote control relay inside the daemon: the switch, the two topics, the two verbs, the plaintext results, and the first verified round trip on the phone.
 - `docs/sanad-verbs-v2-proposal.md` the proposed next verb list, and what stays out of it.
+- `docs/sanadprobe.md` -- the one-shot probe binary in deb 0.2.7 and how to read its output
 - `build.sh` the cross build: clang on Linux, iPhoneOS SDK, ld64.lld, ldid for the ad-hoc signature.
 
 ## What the daemon does
@@ -53,6 +54,26 @@ Needs clang with the iPhoneOS SDK, `ld64.lld`, and `ldid`. Paths are at the top 
 
 ## Install
 
-Install the deb, then `/var/mobile/sanad/diag` prints the job, the boot marker,
-the session, the state and the log tail.
-- `docs/sanadprobe.md` -- the one-shot probe binary in deb 0.2.7 and how to read its output
+The daemon package, newest build at a link that never moves:
+
+    https://github.com/XxSwEeFxX/sanad/releases/download/deb-latest/sanad-daemon-latest.deb
+
+The app for TrollStore, same idea:
+
+    https://github.com/XxSwEeFxX/sanad/releases/download/tipa-latest/Sanad-latest.tipa
+
+Give the version string separately from the link: the versioned asset names are
+replaced on every build, so a versioned link only works until the next one.
+
+After installing the deb, `/var/mobile/sanad/diag` prints the job, the boot
+marker, the session, the state and the log tail.
+
+### Sileo source
+
+The build already writes a full package index to the `gh-pages` branch:
+`Packages`, `Packages.gz`/`.bz2`, `Release`, `CydiaIcon.png`, `index.html` and
+the `pool/`. The repo is therefore one setting away from being a Sileo source.
+The switch is not the build's to flip: enable Pages on `gh-pages` (repo
+Settings, Pages, Source: `gh-pages` branch) to get the source URL
+https://xxsweefxx.github.io/sanad/ . Until that is on, that URL serves GitHub's
+"Site not found" page.

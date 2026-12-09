@@ -3,6 +3,12 @@ name: build
 on:
   push:
     branches: [main]
+    # A document does not change the package, and every build replaces the
+    # previous versioned asset name, so a docs commit would 404 a link someone
+    # is already holding. Docs and markdown therefore do not publish.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
 
 permissions:
