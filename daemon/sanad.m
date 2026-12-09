@@ -12,6 +12,7 @@
 // on RootHide (SpringBoard's SBSCopyFrontmostApplicationDisplayIdentifier
 // returns NULL to a root daemon). Same approach as regulad/frontmost.
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <UserNotifications/UserNotifications.h>
 #import <objc/message.h>
@@ -33,12 +34,17 @@
 
 #include "sanadlog.h"
 #include "sanadrelay.h"
+#include "sanadprobe_core.h"
 
 #define SANAD_DIR "/var/mobile/sanad"
 #define STATE_PATH SANAD_DIR "/state.json"
 #define BOOT_PATH SANAD_DIR "/boot.json"
 #define EXPORT_TRIGGER SANAD_DIR "/export-request"
 #define HANDOVER_TRIGGER SANAD_DIR "/handover-ok"
+/* touch the probe trigger and the daemon runs the probe itself, in-process,
+ * and leaves the block in probe.txt where a mobile process can read it */
+#define PROBE_TRIGGER SANAD_DIR "/run-probe"
+#define PROBE_OUT SANAD_DIR "/probe.txt"
 #define INBOX_DIR SANAD_DIR "/inbox"
 #define OUT_DIR SANAD_DIR "/out"
 #define DONE_DIR SANAD_DIR "/inbox/done"
@@ -631,11 +637,43 @@ static void service_inbox(void) {
 
 /* Two files anyone can drop with a file manager: ask for a bundle, and confirm
  * the bundle reached its destination. SIGUSR1 and SIGUSR2 do the same thing. */
+/* Runs the probe block inside the daemon. This exists because a binary
+ * launched from a shell is judged by that shell's signing context: the probe
+ * was killed at exec there, while this process is launchd-registered and
+ * signed with the platform entitlements. Same checks, same output, no exec. */
+static void do_probe(void) {
+    char *block = calloc(1, 8192);
+    if (!block) {
+        SLOG(SANAD_LEVEL_ERROR, "probe.fail", @"no memory for the probe block");
+        return;
+    }
+    double t0 = now_ms();
+    sanadprobe_block(block, 8192);
+    FILE *f = fopen(PROBE_OUT, "w");
+    if (f) {
+        fputs(block, f);
+        fclose(f);
+        /* 0644 on purpose: the app runs as mobile and has to be able to read
+         * this without being root */
+        chmod(PROBE_OUT, 0644);
+        SLOG(SANAD_LEVEL_INFO, "probe.done", @"wrote %s (%.0f ms)", PROBE_OUT, now_ms() - t0);
+    } else {
+        SLOG(SANAD_LEVEL_ERROR, "probe.fail", @"cannot write %s: %s", PROBE_OUT, strerror(errno));
+    }
+    free(block);
+}
+
 static void service_triggers(void) {
     if (gExport || access(EXPORT_TRIGGER, F_OK) == 0) {
         gExport = 0;
         unlink(EXPORT_TRIGGER);
         do_export();
+    }
+    if (access(PROBE_TRIGGER, F_OK) == 0) {
+        unlink(PROBE_TRIGGER);
+        /* on its own queue: the probe can take a few seconds and the relay
+         * must not wait behind it */
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ do_probe(); });
     }
     if (gHandover || access(HANDOVER_TRIGGER, F_OK) == 0) {
         gHandover = 0;

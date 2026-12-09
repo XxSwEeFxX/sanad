@@ -22,8 +22,10 @@ $CC -target arm64-apple-ios16.3 -isysroot "$SDK" -O2 -Wall -c \
 
 $CC -target arm64-apple-ios16.3 -isysroot "$SDK" -fobjc-arc -O2 -Wall -fuse-ld=lld \
   -sectcreate __TEXT __info_plist "$ROOT/daemon/Info.plist" \
-  -o "$OUT/sanadd" "$ROOT/daemon/sanad.m" "$ROOT/daemon/sanadrelay.m" "$OUT/obj/sanadlog.o" \
-  -framework Foundation -framework UserNotifications -framework CoreFoundation
+  -o "$OUT/sanadd" "$ROOT/daemon/sanad.m" "$ROOT/daemon/sanadrelay.m" \
+     "$ROOT/daemon/sanadprobe_core.m" "$OUT/obj/sanadlog.o" \
+  -framework Foundation -framework UserNotifications -framework CoreFoundation \
+  -framework CoreGraphics
 
 cp "$OUT/sanadd" "$OUT/sign/sanadd"
 # ldid resolves its argument oddly when the working directory holds a file of
@@ -32,19 +34,21 @@ cp "$OUT/sanadd" "$OUT/sign/sanadd"
 (cd /tmp && "$LDID" -S"$ROOT/daemon/entitlements.plist" "$OUT/sign/sanadd")
 
 # the remote control helper runs as mobile and is the only part that uses the
-# network; it needs no entitlements at all
+# network. It is signed like the daemon so it can also be run from a root shell
+# on this phone: a binary launched from a shell is judged by that shell's
+# signing context, and an empty entitlement set was killed at exec.
 $CC -target arm64-apple-ios16.3 -isysroot "$SDK" -fobjc-arc -O2 -Wall -fuse-ld=lld \
   -o "$OUT/sanadctl" "$ROOT/daemon/sanadctl.m" \
   -framework Foundation -framework CoreFoundation
 $CC -target arm64-apple-ios16.3 -isysroot "$SDK" -fobjc-arc -O2 -Wall -fuse-ld=lld \
-  -o "$OUT/sanadprobe" "$ROOT/daemon/sanadprobe.m" \
+  -o "$OUT/sanadprobe" "$ROOT/daemon/sanadprobe.m" "$ROOT/daemon/sanadprobe_core.m" \
   -framework Foundation -framework CoreFoundation -framework CoreGraphics
 cp "$OUT/sanadprobe" "$OUT/sign/sanadprobe"
-(cd /tmp && "$LDID" -S"$ROOT/daemon/empty-entitlements.plist" "$OUT/sign/sanadprobe")
+(cd /tmp && "$LDID" -S"$ROOT/daemon/entitlements.plist" "$OUT/sign/sanadprobe")
 cp "$OUT/sign/sanadprobe" "$OUT/pkg/usr/libexec/sanad/sanadprobe"
 
 cp "$OUT/sanadctl" "$OUT/sign/sanadctl"
-(cd /tmp && "$LDID" -S"$ROOT/daemon/empty-entitlements.plist" "$OUT/sign/sanadctl")
+(cd /tmp && "$LDID" -S"$ROOT/daemon/entitlements.plist" "$OUT/sign/sanadctl")
 cp "$OUT/sign/sanadctl" "$OUT/pkg/usr/libexec/sanad/sanadctl"
 
 cp "$OUT/sign/sanadd" "$OUT/pkg/usr/libexec/sanad/sanadd"

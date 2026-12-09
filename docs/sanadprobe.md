@@ -6,11 +6,28 @@ the screen. It is not touch control and it changes nothing on the device.
 
 ## Run
 
+Two routes. The first needs no exec at all and is the one to try first.
+
+**Through the daemon** (no exec, nothing to sign):
+
+    sudo touch /private/var/mobile/sanad/run-probe
+    sleep 6
+    cat /private/var/mobile/sanad/probe.txt
+
+The daemon checks for that flag on every pass, runs the same block in-process
+and leaves it in `probe.txt`, mode 0644 so a mobile process can read it too.
+Use the `/private/var` path: a root shell on a RootHide phone can have its own
+`/var/mobile`, and `/private/var/mobile/sanad` is the directory the daemon and
+the app both use.
+
+**Standalone**, once the binary is signed like the daemon:
+
     /var/mobile/sanad/sanadprobe
 
-The postinst copies it there from `usr/libexec/sanad/sanadprobe`, so the path is
-stable and outside the jbroot. Run it with the home screen showing and the app
-switcher closed. It prints a fixed block of numbered lines and exits; nothing is
+The postinst copies it there from `usr/libexec/sanad/sanadprobe`. On a RootHide
+phone that copy can land in the jbroot's own `/var/mobile` instead of the real
+one, so if the path is missing look under the jbroot, or use the daemon route
+above. Run it with the home screen showing and the app switcher closed. It prints a fixed block of numbered lines and exits; nothing is
 installed, no file is written, and the framebuffer path is attempted once.
 
 ## What the lines mean
@@ -37,11 +54,25 @@ tapped and says plainly that it cannot see whether the tap landed: line 7 can
 only report that the event was built and dispatched. Whether anything happened
 on screen is something the person running it has to report.
 
-## Signature
+## Signature, and the run that was killed
 
-Signed ad-hoc with empty entitlements, same as the other binaries in the
-package. If lines 1-4 come back `NO`, suspect the signature before the phone and
-add the HID entitlements in the next build.
+0.2.7 shipped the probe signed ad-hoc with an empty entitlement dictionary,
+while the daemon is signed with `platform-application`,
+`com.apple.private.security.no-sandbox` and the storage and notification
+entitlements. On the phone, the daemon runs and the probe was killed at exec
+with no output at all: the shell it was launched from judged it by that empty
+signature, not the phone's hardware. The empty set was the only difference
+between the two binaries' signatures.
+
+From 0.2.8 the probe and `sanadctl` are signed with the daemon's own
+entitlements file, so a shell launch is no longer the odd case. The daemon route
+above does not depend on that at all: it runs the same code in a process that is
+already running and already trusted.
+
+If lines 1-4 come back `NO` even then, the next thing to try is the HID
+entitlements (`com.apple.private.hid.client.event-dispatch` and
+`...event-monitor`), which are deliberately not in this build: the first run
+should tell us whether they are needed instead of guessing.
 
 ## What a good result buys
 
