@@ -55,3 +55,12 @@ add the HID entitlements in the next build.
 
 See `docs/sanad-remote-control.md` for the relay and verb surface this sits next
 to.
+
+## Status
+
+Not yet run on the phone as of 2026-12-09 06:20 EET.
+
+The probe binary itself has not changed since it was introduced: sha256
+`5fba08426f726854d214e1ddd81f4c88d9914339a6c66aa80bee4b9daa3ed56c` in
+0.2.7.ci.21, ci.22 and ci.23. Those builds differ only in the version string in
+the package metadata.
